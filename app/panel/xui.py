@@ -787,30 +787,13 @@ async def fetch_sub_raw_configs(sub_link: str, verify_ssl: bool = True) -> List[
 
 
 def swap_config_host(link: str, new_host: str) -> str:
-    """آدرس (address) داخل یک لینک کانفیگ را با new_host جایگزین می‌کند؛
-    بقیه‌ی فیلدها (sni/host header/path/encryption/...) دست‌نخورده می‌مانند."""
-    if not link or not new_host:
-        return link
-    try:
-        if link.startswith("vmess://"):
-            b64 = link[len("vmess://"):]
-            padded = b64 + "=" * (-len(b64) % 4)
-            obj = json.loads(base64.b64decode(padded).decode("utf-8", "ignore"))
-            obj["add"] = new_host
-            new_b64 = base64.b64encode(
-                json.dumps(obj, ensure_ascii=False).encode("utf-8")
-            ).decode("utf-8")
-            return "vmess://" + new_b64
-        m = re.match(
-            r'^(?P<scheme>[a-zA-Z0-9+.\-]+://)(?P<user>[^@]+)@(?P<host>[^:/?#]+)(?P<rest>.*)$',
-            link,
-        )
-        if not m:
-            return link
-        return f"{m.group('scheme')}{m.group('user')}@{new_host}{m.group('rest')}"
-    except Exception:
-        return link
+    """آدرس داخل لینک کانفیگ را با new_host جایگزین می‌کند.
 
+    پیاده‌سازی اصلی در app.panel.sub_formats است (IPv6 هر دو طرف، vmess،
+    ss-legacy و...) — اینجا فقط delegate می‌شود تا دو نسخه‌ی ناهماهنگ
+    نداشته باشیم."""
+    from app.panel.sub_formats import swap_config_host as _swap
+    return _swap(link, new_host)
 
 def get_remark(link: str) -> str:
     """نام (remark/ps) فعلیِ داخل یک لینک کانفیگ خام را استخراج می‌کند — همان
@@ -1055,8 +1038,9 @@ async def build_client_configs(panel, sub_link: str, clean_count: Optional[int] 
                 ips = ranked[:clean_count] if ranked else []
             except Exception:
                 ips = []
-        if not ips:
-            # healthcheck خاموش است یا شکست خورده → رفتار قدیمی (انتخاب رندوم)
+        if not ips and not healthcheck_on:
+            # فقط وقتی healthcheck خاموش است انتخاب رندوم مجاز است؛ اگر
+            # روشن بود و هیچ IP سالمی پیدا نشد، IP مرده تحویل نمی‌دهیم.
             ips = pick_clean_ips(getattr(panel, "clean_ips", "") or "", clean_count)
         if ips:
             extra: List[str] = []

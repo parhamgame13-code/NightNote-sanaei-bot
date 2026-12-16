@@ -21,7 +21,8 @@ from app.config import settings
 from app.database.db import init_db
 from app.handlers import register_all
 from app.middlewares.errors import ErrorReportMiddleware
-from app.middlewares.guard import BanMiddleware, MaintenanceMiddleware, ThrottleMiddleware
+from app.middlewares.guard import (BanMiddleware, ForceJoinMiddleware,
+                                  MaintenanceMiddleware, ThrottleMiddleware)
 from app.middlewares.premium_emoji_request import PremiumEmojiRequestMiddleware
 from app.scheduler import setup_scheduler
 from app.webserver.server import start_webserver
@@ -80,6 +81,8 @@ async def main() -> None:
     dp.update.middleware(ErrorReportMiddleware())
     dp.update.middleware(BanMiddleware())
     dp.update.middleware(MaintenanceMiddleware())
+    # عضویت اجباری کانال برای همه هندلرها (fail-closed) — نه فقط /start
+    dp.update.middleware(ForceJoinMiddleware())
     # ضد اسپم/فلود روی پیام‌ها و کلیک دکمه‌ها
     throttle = ThrottleMiddleware()
     dp.message.middleware(throttle)
@@ -100,15 +103,29 @@ async def main() -> None:
         except Exception:
             log.exception("Webserver failed to start; continuing with polling only.")
 
+    import aiogram
+    log.info("aiogram %s (Telegram Bot API 10.5)", aiogram.__version__)
     me = await bot.get_me()
     log.info("Bot @%s is up. Polling...", me.username)
     await setup_bot_commands(bot)
+    # آپدیت‌های معلقِ دوران خاموشی دور ریخته می‌شوند تا بعد از ری‌استارت
+    # دستورهای قدیمی (مثلاً کلیک خرید) دوباره اجرا نشوند — آگاهانه و لاگ‌شده.
+    log.warning("Dropping pending updates from downtime (drop_pending_updates=True).")
     await bot.delete_webhook(drop_pending_updates=True)
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
+        # خاموشی تمیز: وب‌سرور، زمان‌بند و سشن HTTP بات
         if web_runner is not None:
             await web_runner.cleanup()
+        try:
+            from app.scheduler import scheduler
+            if scheduler.running:
+                scheduler.shutdown(wait=False)
+        except Exception:
+            log.exception("Scheduler shutdown failed")
+        await bot.session.close()
+        log.info("Bot shut down cleanly.")
 
 
 if __name__ == "__main__":

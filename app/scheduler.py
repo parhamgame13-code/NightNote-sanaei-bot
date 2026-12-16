@@ -156,7 +156,10 @@ async def _try_auto_renew_locked(bot: Bot, sid: int, tg_id: int, lang: str) -> b
         title = plan.title
         remark = svc.remark
 
-    if not wallet.deduct(tg_id, price, description=f"تمدید خودکار {title}"):
+    # پلن رایگان (قیمت ۰) بدون کسر تمدید می‌شود؛ قیمت خراب/منفی هرگز.
+    if price is None or price < 0:
+        return False
+    if price > 0 and not wallet.deduct(tg_id, price, description=f"تمدید خودکار {title}"):
         # موجودی کافی نیست — اطلاع بده و برگرد
         if bot:
             try:
@@ -199,8 +202,9 @@ async def _try_auto_renew_locked(bot: Bot, sid: int, tg_id: int, lang: str) -> b
         return True
     except Exception as e:
         # پنل خطا داد — وجه را برگردان
-        wallet.add_balance(tg_id, price, kind="refund",
-                           description=f"بازگشت وجه تمدید خودکار ناموفق: {e}")
+        if price > 0:
+            wallet.add_balance(tg_id, price, kind="refund",
+                               description=f"بازگشت وجه تمدید خودکار ناموفق: {e}")
         if bot:
             try:
                 await bot.send_message(
@@ -434,7 +438,12 @@ async def check_panel_capacity(bot: Bot | None = None) -> None:
 # ───────────────────── بکاپ ─────────────────────
 
 async def do_backup(bot: Bot, chat_id: int | None = None) -> None:
-    """تهیه بکاپ از دیتابیس و ارسال به ادمین/محل تعیین‌شده"""
+    """تهیه بکاپ از دیتابیس و ارسال به ادمین/محل تعیین‌شده.
+
+    فایل بکاپ داخل دایرکتوری امن (0700/0600) ساخته می‌شود، نه /tmp
+    world-readable؛ mysqldump هم با subprocess لیستی اجرا می‌شود، نه
+    os.system شلی. بعد از ارسال، فایل محلی حذف می‌شود.
+    """
     target = chat_id
     if not target:
         if settings.BACKUP_CHAT_ID and settings.BACKUP_CHAT_ID.lstrip("-").isdigit():
@@ -444,34 +453,22 @@ async def do_backup(bot: Bot, chat_id: int | None = None) -> None:
     if not target:
         return
 
+    from app.services.backup_restore import create_sqlite_backup, make_backup_path
+
     ts = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    dst = None
     try:
         if settings.DATABASE_URL.startswith("sqlite"):
-            src = settings.DATABASE_URL.replace("sqlite:///", "")
+            src = settings.DATABASE_URL.split("sqlite:///", 1)[-1].split("?", 1)[0]
             if not os.path.exists(src):
                 return
-            dst = f"/tmp/backup_{ts}.db"
-            # API رسمی بکاپ SQLite (نه کپی خام فایل): یک اسنپ‌شات کامل و سازگار
-            # می‌سازد حتی اگر همان لحظه یک تراکنش دیگر در حال نوشتن باشد — و
-            # چون کل فایل دیتابیس (شامل جدول settings با تمام کلیدها، از جمله
-            # تنظیمات ایموجی پریمیوم) یک‌جا بکاپ می‌شود، چیزی جا نمی‌ماند.
-            src_conn = sqlite3.connect(src)
-            try:
-                dst_conn = sqlite3.connect(dst)
-                try:
-                    src_conn.backup(dst_conn)
-                finally:
-                    dst_conn.close()
-            finally:
-                src_conn.close()
-            await bot.send_document(target, FSInputFile(dst),
-                                    caption=f"💾 بکاپ دیتابیس {ts}")
-            os.remove(dst)
-            set_setting("last_backup_at", dt.datetime.now(dt.timezone.utc).isoformat())
+            # اسنپ‌شات سازگار SQLite در دایرکتوری امن
+            dst = create_sqlite_backup(src)
         else:
-            # MySQL: ساخت فایل اعتبارنامه‌ی موقت از روی DATABASE_URL و پاس‌دادن صحیح به mysqldump.
-            from urllib.parse import unquote, urlparse
+            # MySQL: فایل اعتبارنامه‌ی موقت 0600 + mysqldump بدون شل
+            import subprocess
             import tempfile
+            from urllib.parse import unquote, urlparse
 
             u = urlparse(settings.DATABASE_URL)
             host = u.hostname or "localhost"
@@ -479,50 +476,49 @@ async def do_backup(bot: Bot, chat_id: int | None = None) -> None:
             user = unquote(u.username or "")
             pwd = unquote(u.password or "")
             db_name = (u.path or "").lstrip("/")
-            if not db_name:
-                await bot.send_message(target, "❌ بکاپ MySQL: نام دیتابیس در DATABASE_URL یافت نشد.")
+            if not db_name or "\n" in pwd or "\r" in pwd:
+                await bot.send_message(target, "❌ بکاپ MySQL: DATABASE_URL نامعتبر است.")
                 return
-
             cnf_fd, cnf_path = tempfile.mkstemp(prefix="mysqlcnf_", suffix=".cnf")
             try:
                 with os.fdopen(cnf_fd, "w") as f:
                     f.write("[client]\n")
-                    f.write(f"host={host}\n")
-                    f.write(f"port={port}\n")
-                    f.write(f"user={user}\n")
-                    f.write(f'password="{pwd}"\n')
+                    f.write(f"host={host}\nport={port}\nuser={user}\n")
+                    f.write('password="' + pwd.replace("\\", "\\\\").replace('"', '\\"') + '"\n')
                 os.chmod(cnf_path, 0o600)
-                dst = f"/tmp/backup_{ts}.sql"
-                rc = os.system(
-                    f"mysqldump --defaults-extra-file={cnf_path} "
-                    f"--single-transaction --quick {db_name} > {dst} 2>/tmp/mysqldump_{ts}.err"
-                )
-                if rc == 0 and os.path.exists(dst) and os.path.getsize(dst) > 0:
-                    await bot.send_document(target, FSInputFile(dst),
-                                            caption=f"💾 بکاپ دیتابیس {ts}")
-                    os.remove(dst)
-                    set_setting("last_backup_at", dt.datetime.now(dt.timezone.utc).isoformat())
-                else:
-                    err = ""
-                    try:
-                        with open(f"/tmp/mysqldump_{ts}.err") as ef:
-                            err = ef.read()[:500]
-                    except Exception:
-                        pass
+                dst = make_backup_path(".sql")
+                with open(dst, "wb") as out:
+                    proc = subprocess.run(
+                        ["mysqldump", f"--defaults-extra-file={cnf_path}",
+                         "--single-transaction", "--quick", db_name],
+                        stdout=out, stderr=subprocess.PIPE, timeout=600,
+                    )
+                if proc.returncode != 0 or os.path.getsize(dst) == 0:
+                    err = proc.stderr.decode("utf-8", "ignore")[:500]
                     await bot.send_message(
                         target,
-                        f"❌ بکاپ MySQL ناموفق بود (کد {rc}).\n{err or 'mysqldump روی سرور نصب است؟'}")
+                        f"❌ بکاپ MySQL ناموفق بود (کد {proc.returncode}).\n"
+                        f"{err or 'mysqldump روی سرور نصب است؟'}")
+                    return
             finally:
-                for p in (cnf_path, f"/tmp/mysqldump_{ts}.err"):
-                    try:
-                        os.remove(p)
-                    except OSError:
-                        pass
+                try:
+                    os.remove(cnf_path)
+                except OSError:
+                    pass
+        await bot.send_document(target, FSInputFile(str(dst)),
+                                caption=f"💾 بکاپ دیتابیس {ts}")
+        set_setting("last_backup_at", dt.datetime.now(dt.timezone.utc).isoformat())
     except Exception as e:
         try:
             await bot.send_message(target, f"❌ خطا در بکاپ: {e}")
         except Exception:
             pass
+    finally:
+        if dst is not None:
+            try:
+                os.remove(dst)
+            except OSError:
+                pass
 
 
 # ───────────────────── پیام همگانی زمان‌بندی‌شده ─────────────────────

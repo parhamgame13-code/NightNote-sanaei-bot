@@ -22,7 +22,8 @@ from app.database.models import DiscountCode, Panel, Plan, PlanPanel, User
 from app.handlers.states import BuyStates
 from app.keyboards.menus import (back_to_menu_kb, categories_kb, confirm_buy_kb,
                                   custom_name_kb, delivery_kb, plans_kb,
-                                  vol_confirm_kb, vol_locations_kb)
+                                  resolve_category_callback, vol_confirm_kb,
+                                  vol_locations_kb)
 from app.services import discount, provisioning, referral, repo, wallet
 from app.utils.helpers import config_delivery_text, format_toman, log_action
 from app.utils.i18n import t
@@ -292,8 +293,14 @@ async def show_plans(call: CallbackQuery):
     if sale_mode() not in ("plan", "both"):
         await call.answer("خرید پلن ثابت در حال حاضر فعال نیست.", show_alert=True)
         return
-    cat = call.data.split(":", 1)[1]
     with get_session() as s:
+        cats = [c[0] for c in s.query(Plan.category)
+                .filter(Plan.is_active.is_(True)).distinct().all()]
+        # دسته‌های فارسی بلند به‌صورت هشی می‌آیند (سقف ۶۴ بایتی callback_data)
+        cat = resolve_category_callback(call.data, cats)
+        if cat is None:
+            await call.answer("این دسته‌بندی دیگر وجود ندارد.", show_alert=True)
+            return
         plans = s.query(Plan).filter_by(category=cat, is_active=True).all()
         s.expunge_all()
     await call.message.edit_text(t("choose_plan", lang), reply_markup=plans_kb(plans, lang))

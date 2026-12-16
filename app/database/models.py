@@ -82,7 +82,8 @@ class Panel(Base):
     capacity = Column(Integer, default=1000)
     active_clients = Column(Integer, default=0)
     sni = Column(String(255), default="")
-    verify_ssl = Column(Boolean, default=False)
+    # پیش‌فرض امن: تأیید گواهی TLS روشن؛ فقط پنل self-signed آگاهانه خاموشش می‌کند
+    verify_ssl = Column(Boolean, default=True)
     is_active = Column(Boolean, default=True)
     # قیمت هر گیگ (تومان) و حداقل گیگ قابل خرید — برای حالت فروش حجمی
     price_per_gb = Column(Float, default=0.0)
@@ -191,6 +192,9 @@ class Service(Base):
 
     total_gb = Column(Integer, default=0)
     expire_at = Column(DateTime, nullable=True)
+    # لحظه‌ای که سرویس واقعاً منقضی/تمام‌حجم شد — مبنای مهلت ۷روزه‌ی حذف از پنل
+    # (برای اتمام حجم با expire_at آینده هم کار می‌کند)
+    expired_at = Column(DateTime, nullable=True)
     status = Column(String(16), default="active")
 
     is_trial = Column(Boolean, default=False)

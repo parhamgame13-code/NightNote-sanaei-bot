@@ -2278,7 +2278,7 @@ async def _panel_finalize(message: Message, state: FSMContext):
     extra_inbound_ids = data.get("extra_inbound_ids", "") or ""
     capacity = data.get("capacity", 1000)
     sni = data.get("sni") or ""
-    verify_ssl = bool(data.get("verify_ssl", False))
+    verify_ssl = bool(data.get("verify_ssl", True))
     is_cf = bool(data.get("is_cf", False))
     price_per_gb = float(data.get("price_per_gb", 0) or 0)
     min_gb = int(data.get("min_gb", 1) or 1)
@@ -2581,7 +2581,7 @@ async def panel_wiz_step(message: Message, state: FSMContext):
 
     elif step == "verify_ssl":
         if text == "-":
-            val = bool(cur.get("verify_ssl", False)) if mode == "edit" else False
+            val = bool(cur.get("verify_ssl", True)) if mode == "edit" else True
         else:
             val = text.strip().lower() in ("بله", "اره", "آره", "yes", "y", "true", "1", "on")
         await state.update_data(verify_ssl=val)

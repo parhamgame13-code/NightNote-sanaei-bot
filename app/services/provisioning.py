@@ -64,16 +64,20 @@ def compute_renew_expiry(old_expire: Optional[dt.datetime], days: int,
 
 def should_delete_expired(expire_at: Optional[dt.datetime],
                           now: Optional[dt.datetime] = None,
-                          grace_days: int = GRACE_DAYS) -> bool:
+                          grace_days: int = GRACE_DAYS,
+                          expired_at: Optional[dt.datetime] = None) -> bool:
     """حذف نهایی از پنل فقط وقتی مهلت GRACE_DAYS بعد از انقضا گذشته باشد.
-    expire_at خالی/آینده (مثلاً اتمام حجم با زمان باقی‌مانده) هرگز خودکار
-    حذف نمی‌شود — ستون expired_at در اسکیما نداریم و حذف اشتباه بدتر از
-    ماندن کلاینت غیرفعال است."""
-    exp = _aware(expire_at)
-    if exp is None:
-        return False
+
+    مبنا زودترِ expire_at و expired_at است: اتمام حجم با expire_at آینده
+    هم ۷ روز بعد از لحظه‌ی اتمام (expired_at) حذف می‌شود؛ ردیف‌های قدیمی
+    بدون expired_at با همان expire_at سنجیده می‌شوند."""
     now = now or dt.datetime.now(dt.timezone.utc)
-    return exp <= now - dt.timedelta(days=grace_days)
+    cutoff = now - dt.timedelta(days=grace_days)
+    for candidate in (expire_at, expired_at):
+        exp = _aware(candidate)
+        if exp is not None and exp <= cutoff:
+            return True
+    return False
 
 
 def _recount_panel(s, panel_id: int) -> int:
@@ -657,6 +661,7 @@ async def _renew_service_locked(service_id: int, source: str) -> dict:
         svc = s.query(Service).filter_by(id=service_id).first()
         svc.expire_at = new_expire
         svc.status = "active"
+        svc.expired_at = None
         svc.notified_traffic = False
         svc.notified_expiry = False
         s.flush()
@@ -705,6 +710,7 @@ async def upgrade_service(service_id: int, new_plan_id: int) -> dict:
             svc.total_gb = gb
             svc.expire_at = new_expire
             svc.status = "active"
+            svc.expired_at = None
             s.flush()
             _recount_panel(s, svc.panel_id)
         return {"service_id": service_id, "plan_id": new_plan_id}
@@ -746,6 +752,8 @@ async def sync_service_status(service_id: int) -> str:
             svc = s.query(Service).filter_by(id=service_id).first()
             if svc and svc.status == "active":
                 svc.status = "expired"
+                if getattr(svc, "expired_at", None) is None:
+                    svc.expired_at = now
                 s.flush()
                 _recount_panel(s, svc.panel_id)
         return "expired"
@@ -901,7 +909,8 @@ async def disable_or_delete_expired(delete: bool = False, trial_only: bool = Fal
         services = q.all()
         if delete:
             targets = [svc.id for svc in services
-                       if should_delete_expired(svc.expire_at, now)]
+                       if should_delete_expired(svc.expire_at, now,
+                                                expired_at=getattr(svc, 'expired_at', None))]
         else:
             targets = [svc.id for svc in services]  # زمان/حجم در حلقه چک می‌شود
     for sid in targets:
@@ -950,6 +959,8 @@ async def disable_or_delete_expired(delete: bool = False, trial_only: bool = Fal
                 svc = s.query(Service).filter_by(id=sid).first()
                 if svc and svc.status == source_status:
                     svc.status = "deleted" if delete else "expired"
+                    if not delete and getattr(svc, "expired_at", None) is None:
+                        svc.expired_at = now
                     s.flush()
                     _recount_panel(s, svc.panel_id)
                     count += 1

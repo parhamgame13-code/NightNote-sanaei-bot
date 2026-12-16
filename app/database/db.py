@@ -78,7 +78,8 @@ def _run_migrations() -> None:
     _add_column_if_missing("users", "welcome_gb_granted", "welcome_gb_granted BOOLEAN DEFAULT 0")
     _add_column_if_missing("users", "referral_signup_gb_granted", "referral_signup_gb_granted BOOLEAN DEFAULT 0")
     _add_column_if_missing("services", "is_trial", "is_trial BOOLEAN DEFAULT 0")
-    _add_column_if_missing("panels", "verify_ssl", "verify_ssl BOOLEAN DEFAULT 0")
+    _add_column_if_missing("panels", "verify_ssl", "verify_ssl BOOLEAN DEFAULT 1")
+    _add_column_if_missing("services", "expired_at", "expired_at DATETIME NULL")
     _add_column_if_missing("transactions", "ton_amount", "ton_amount FLOAT DEFAULT 0")
     _add_column_if_missing("transactions", "pay_code", "pay_code VARCHAR(32) DEFAULT ''")
     # بخش C+D — فروش حجمی
