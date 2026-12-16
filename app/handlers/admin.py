@@ -32,7 +32,8 @@ from app.services import pricing, provisioning, repo, wallet
 from app.services.settings_store import (EDITABLE_KEYS, LABELS, get_biz, set_biz,
                                          get_bot_active, set_bot_active)
 from app.utils.helpers import (code_html, esc, format_toman, human_bytes,
-                               jalali_or_iso, log_action)
+                               is_finite_number, jalali_or_iso, log_action,
+                               parse_amount, parse_int_in_range)
 from app.utils.i18n import key_label, list_keys, t
 from app.utils.premium_emoji import (get_registered_emojis, is_premium_active,
                                      register_emoji, set_premium_active,
@@ -42,9 +43,12 @@ router = Router()
 
 
 def _admin_only(func):
-    """هر ادمین (owner / full / support) — حداقل دسترسی."""
+    """هر ادمین (owner / full / support) — فقط تیکت و مشاهده (view).
+    هر عملیات حساس/مالی/تخریبی باید _manage_only یا _owner_only باشد."""
     @functools.wraps(func)
     async def wrapper(event, *a, **kw):
+        if not getattr(event, "from_user", None):
+            return
         uid = event.from_user.id
         if not repo.is_admin(uid):
             if isinstance(event, CallbackQuery):
@@ -58,6 +62,8 @@ def _manage_only(func):
     """فقط owner یا full — برای عملیات حساس مدیریتی."""
     @functools.wraps(func)
     async def wrapper(event, *a, **kw):
+        if not getattr(event, "from_user", None):
+            return
         uid = event.from_user.id
         if not repo.can_manage(uid):
             if isinstance(event, CallbackQuery):
@@ -73,6 +79,8 @@ def _owner_only(func):
     """فقط owner — برای مدیریت ادمین‌های دیگر."""
     @functools.wraps(func)
     async def wrapper(event, *a, **kw):
+        if not getattr(event, "from_user", None):
+            return
         uid = event.from_user.id
         if not repo.is_owner(uid):
             if isinstance(event, CallbackQuery):
@@ -82,6 +90,56 @@ def _owner_only(func):
             return
         return await func(event, *a, **kw)
     return wrapper
+
+
+# ── سقف‌ها و اعتبارسنجی ورودی‌های مدیریتی ──
+MAX_BALANCE_ADJUST = 100_000_000      # سقف تغییر دستی موجودی در هر عملیات (تومان)
+MAX_PLAN_PRICE = 1_000_000_000_000    # سقف قیمت پلن (تومان)
+MAX_PRICE_PER_GB = 1_000_000_000      # سقف قیمت هر گیگ (تومان)
+
+# /setrate فقط همین کلیدهای نرخ را با بازه‌ی معقول قبول می‌کند؛ نوشتن هر
+# کلید دلخواه در settings (مثل bot_active یا premium_emoji_map) ممنوع است.
+RATE_KEYS: dict[str, tuple[float, float]] = {
+    "usd_toman": (1_000, 10_000_000),     # نرخ دلار به تومان
+    "star_usd": (0.0001, 1.0),            # قیمت هر استار به دلار
+    "ton_usd_fallback": (0.01, 100_000),  # قیمت پشتیبان TON به دلار
+}
+
+
+def validate_rate_setting(key: str, raw_value: str) -> tuple[bool, str]:
+    """اعتبارسنجی /setrate: کلید در allowlist و مقدار عدد متناهی داخل بازه.
+    خروجی: (معتبر؟، مقدار نرمال‌شده یا پیام خطا)."""
+    if key not in RATE_KEYS:
+        allowed = "، ".join(sorted(RATE_KEYS))
+        return False, f"کلید نامعتبر است. کلیدهای مجاز: {allowed}"
+    lo, hi = RATE_KEYS[key]
+    val = parse_amount(raw_value, min_value=lo, max_value=hi)
+    if val is None:
+        return False, (f"مقدار نامعتبر است؛ برای {key} عددی بین "
+                       f"{lo:g} و {hi:g} بفرستید.")
+    return True, ("%g" % val)
+
+
+# جلوگیری از اجرای هم‌زمان یک عملیات تخریبی با دابل‌کلیک (تمدید/حذف سرویس).
+_inflight: set[tuple[str, int]] = set()
+
+
+def _claim_inflight(action: str, target_id: int) -> bool:
+    key = (action, int(target_id))
+    if key in _inflight:
+        return False
+    _inflight.add(key)
+    return True
+
+
+def _release_inflight(action: str, target_id: int) -> None:
+    _inflight.discard((action, int(target_id)))
+
+
+def _require_text(message: Message) -> bool:
+    """True اگر پیام متن دارد. ورودی غیرمتنی (عکس/استیکر/...) در ویزاردها
+    نباید مثل متن خالی تفسیر شود و داده‌ی قبلی را پاک کند."""
+    return bool((message.text or "").strip())
 
 
 async def _advance(message: Message, state: FSMContext, text: str,
@@ -108,7 +166,8 @@ async def _advance(message: Message, state: FSMContext, text: str,
 
 @router.callback_query(F.data == "menu:admin")
 @_admin_only
-async def admin_entry_cb(call: CallbackQuery):
+async def admin_entry_cb(call: CallbackQuery, state: FSMContext):
+    await state.clear()
     role = repo.admin_role_for(call.from_user.id)
     try:
         await call.message.edit_text(t("admin_panel", "fa"),
@@ -128,8 +187,10 @@ async def admin_entry(message: Message):
 # ============ آمار ============
 @router.callback_query(F.data == "adm:stats")
 @_admin_only
-async def adm_stats(call: CallbackQuery):
+async def adm_stats(call: CallbackQuery, state: FSMContext):
+    await state.clear()
     role = repo.admin_role_for(call.from_user.id)
+    is_manager = role in ("owner", "full")
     now = dt.datetime.now(dt.timezone.utc)
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
     month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -191,19 +252,27 @@ async def adm_stats(call: CallbackQuery):
         f"📦 سرویس‌های فعال: <b>{active_svc}</b>\n"
         f"⏰ منقضی‌شونده (۷ روز آینده): <b>{expiring_7d}</b>\n"
         f"⏳ پرداخت‌های در انتظار تأیید: <b>{pending_payments}</b>\n"
-        f"🛒 تعداد فروش: <b>{sales_count}</b>\n\n"
-        f"─────────────\n"
-        f"💵 درآمد فروش امروز: <b>{format_toman(inc_today)} تومان</b>\n"
-        f"📅 درآمد فروش این ماه: <b>{format_toman(inc_month)} تومان</b>\n"
-        f"💰 درآمد فروش کل: <b>{format_toman(inc_total)} تومان</b>\n\n"
-        f"🔋 مجموع شارژ کیف‌پول: <b>{format_toman(topup_total)} تومان</b>"
+        f"🛒 تعداد فروش: <b>{sales_count}</b>"
     )
-    finance_kb = InlineKeyboardMarkup(inline_keyboard=[
-        [ikb("📈 گزارش مالی تفصیلی", style=PRIMARY, callback_data="adm:finance")],
-        [ikb("📊 آمار زنده پنل‌ها", style=PRIMARY, callback_data="adm:panel_stats")],
-        [ikb("🖥 تست اتصال پنل‌ها", style=PRIMARY, callback_data="adm:panel_test")],
-        [ikb("🔙 بازگشت به منو", style=PRIMARY, callback_data="adm:back")],
-    ])
+    if is_manager:
+        # ارقام مالی فقط برای مدیر؛ پشتیبانی فقط شمارش‌ها را می‌بیند.
+        text += (
+            f"\n\n─────────────\n"
+            f"💵 درآمد فروش امروز: <b>{format_toman(inc_today)} تومان</b>\n"
+            f"📅 درآمد فروش این ماه: <b>{format_toman(inc_month)} تومان</b>\n"
+            f"💰 درآمد فروش کل: <b>{format_toman(inc_total)} تومان</b>\n\n"
+            f"🔋 مجموع شارژ کیف‌پول: <b>{format_toman(topup_total)} تومان</b>"
+        )
+        finance_kb = InlineKeyboardMarkup(inline_keyboard=[
+            [ikb("📈 گزارش مالی تفصیلی", style=PRIMARY, callback_data="adm:finance")],
+            [ikb("📊 آمار زنده پنل‌ها", style=PRIMARY, callback_data="adm:panel_stats")],
+            [ikb("🖥 تست اتصال پنل‌ها", style=PRIMARY, callback_data="adm:panel_test")],
+            [ikb("🔙 بازگشت به منو", style=PRIMARY, callback_data="adm:back")],
+        ])
+    else:
+        finance_kb = InlineKeyboardMarkup(inline_keyboard=[
+            [ikb("🔙 بازگشت به منو", style=PRIMARY, callback_data="adm:back")],
+        ])
     await call.message.edit_text(text, reply_markup=finance_kb, parse_mode="HTML")
     await call.answer()
 
@@ -856,7 +925,7 @@ async def adm_panel_stats(call: CallbackQuery):
 
 # ============ پیام همگانی ============
 @router.callback_query(F.data == "adm:broadcast")
-@_admin_only
+@_manage_only
 async def adm_broadcast(call: CallbackQuery, state: FSMContext):
     await state.set_state(AdminStates.broadcast)
     await call.message.edit_text(
@@ -867,8 +936,11 @@ async def adm_broadcast(call: CallbackQuery, state: FSMContext):
 
 
 @router.message(AdminStates.broadcast)
-@_admin_only
+@_manage_only
 async def do_broadcast(message: Message, state: FSMContext):
+    if not _require_text(message):
+        await message.answer("⚠️ پیام همگانی باید متنی باشد؛ متن را بفرستید یا /cancel بزنید.")
+        return
     text = message.text or ""
     # زمان‌بندی — مستقیم اجرا میشه بدون preview
     if text.startswith("SCHEDULE"):
@@ -913,7 +985,7 @@ async def do_broadcast(message: Message, state: FSMContext):
 
 
 @router.callback_query(F.data == "adm:bc_confirm", AdminStates.broadcast_confirm)
-@_admin_only
+@_manage_only
 async def broadcast_do_send(call: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     bc_msg_id = data.get("bc_msg_id")
@@ -946,7 +1018,7 @@ async def broadcast_do_send(call: CallbackQuery, state: FSMContext):
 
 
 @router.callback_query(F.data == "adm:bc_cancel", AdminStates.broadcast_confirm)
-@_admin_only
+@_manage_only
 async def broadcast_cancel(call: CallbackQuery, state: FSMContext):
     await state.clear()
     await call.answer("ارسال لغو شد.", show_alert=True)
@@ -1006,11 +1078,11 @@ async def adm_users_list(call: CallbackQuery, state: FSMContext):
 @router.message(AdminStates.find_user)
 @_admin_only
 async def find_user(message: Message, state: FSMContext):
-    await state.clear()
     q = (message.text or "").strip().lstrip("@")
     if not q:
-        await message.answer("عبارت جستجو خالی است.")
+        await message.answer("عبارت جستجو خالی است؛ آیدی/یوزرنیم/نام را متنی بفرستید.")
         return
+    await state.clear()
     with get_session() as s:
         if q.isdigit():
             matches = s.query(User).filter_by(tg_id=int(q)).all()
@@ -1026,7 +1098,7 @@ async def find_user(message: Message, state: FSMContext):
         await message.answer("کاربری یافت نشد.")
         return
     if len(found) == 1:
-        await _show_user(message, found[0][0])
+        await _show_user(message, found[0][0], viewer_id=message.from_user.id)
         return
     # چند نتیجه: لیست انتخاب
     rows = [[ikb(f"{name} (@{uname})" if uname else f"{name} — {tgid}",
@@ -1091,11 +1163,11 @@ async def adm_services_list(call: CallbackQuery, state: FSMContext):
 @router.message(AdminStates.search_service)
 @_admin_only
 async def do_search_service(message: Message, state: FSMContext):
-    await state.clear()
     q = (message.text or "").strip().lstrip("@")
     if not q:
-        await message.answer("عبارت جستجو خالی است.")
+        await message.answer("عبارت جستجو خالی است؛ نام سرویس یا کاربر را متنی بفرستید.")
         return
+    await state.clear()
 
     import datetime as _dt
     now = _dt.datetime.now(_dt.timezone.utc)
@@ -1170,6 +1242,7 @@ async def do_search_service(message: Message, state: FSMContext):
 async def adm_service_detail(call: CallbackQuery):
     """نمایش جزئیات یک سرویس (از نتایج جستجو) با اکشن‌های مدیریتی."""
     sid = int(call.data.split(":")[1])
+    is_manager = repo.can_manage(call.from_user.id)
     import datetime as _dt
     now = _dt.datetime.now(_dt.timezone.utc)
 
@@ -1212,24 +1285,31 @@ async def adm_service_detail(call: CallbackQuery):
             f"⚙️ وضعیت: {status_str}\n"
             f"📅 انقضا: {exp_str}\n"
             f"🖥 پنل: {esc(panel_str)}"
-            + (f" — inbound #{inbound_id}" if inbound_id is not None else "") + "\n"
-            f"🪪 Email/Sub ID روی پنل: <code>{esc(svc.client_email or '—')}</code>\n"
-            f"🔑 UUID: <code>{esc(svc.client_uuid or '—')}</code>"
+            + (f" — inbound #{inbound_id}" if inbound_id is not None else "")
         )
+        if is_manager:
+            # UUID و Email/Sub ID اعتبارنامه‌ی اتصال‌اند؛ پشتیبانی نمی‌بیند.
+            text += (
+                f"\n🪪 Email/Sub ID روی پنل: <code>{esc(svc.client_email or '—')}</code>\n"
+                f"🔑 UUID: <code>{esc(svc.client_uuid or '—')}</code>"
+            )
 
     # بررسی زنده: همین الان این کلاینت واقعاً روی پنل هست یا نه (نه فقط دیتابیس بات)
     live_line = "\n\n⏳ در حال بررسی زنده‌ی پنل..."
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [ikb("👤 مشاهده صاحب سرویس", style=PRIMARY, callback_data=f"usr:{owner_tg}")],
-        [ikb("🎒 بک‌آپ‌های این سرویس", style=PRIMARY, callback_data=f"asvcbk:{sid}")],
-        [ikb("🗑 حذف سرویس از پنل", style=DANGER, callback_data=f"asvcdel:{sid}")],
-        [ikb("🔙 جستجوی جدید", style=PRIMARY, callback_data="adm:search_service")],
-    ])
+    kb_rows = [[ikb("👤 مشاهده صاحب سرویس", style=PRIMARY, callback_data=f"usr:{owner_tg}")]]
+    if is_manager:
+        kb_rows.append([ikb("🎒 بک‌آپ‌های این سرویس", style=PRIMARY, callback_data=f"asvcbk:{sid}")])
+        kb_rows.append([ikb("🔄 تمدید رایگان", style=PRIMARY, callback_data=f"asvcrenew:{sid}")])
+        kb_rows.append([ikb("🗑 حذف سرویس از پنل", style=DANGER, callback_data=f"asvcdel:{sid}")])
+    kb_rows.append([ikb("🔙 جستجوی جدید", style=PRIMARY, callback_data="adm:search_service")])
+    kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
     await call.message.edit_text(text + live_line, reply_markup=kb, parse_mode="HTML")
     await call.answer()
 
     live_result = "\n\n⚠️ بررسی زنده‌ی پنل انجام نشد (پنل ثبت نشده)."
-    if panel_obj and client_email:
+    if not is_manager:
+        live_result = ""
+    elif panel_obj and client_email:
         try:
             xclient = make_client_from_panel(panel_obj)
             try:
@@ -1255,8 +1335,10 @@ async def adm_service_detail(call: CallbackQuery):
         pass
 
 
-def _user_detail(uid: int):
-    """متن و کیبورد جزئیات کاربر."""
+def _user_detail(uid: int, viewer_id: int | None = None):
+    """متن و کیبورد جزئیات کاربر. دکمه‌های حساس (بن/تغییر موجودی/تاریخچه)
+    فقط برای مدیر ساخته می‌شوند؛ پشتیبانی فقط مشاهده می‌کند."""
+    is_manager = viewer_id is not None and repo.can_manage(viewer_id)
     with get_session() as s:
         u = s.query(User).filter_by(tg_id=uid).first()
         if not u:
@@ -1271,19 +1353,22 @@ def _user_detail(uid: int):
                 f"📦 سرویس‌ها: {svc_count} (فعال: {active_count})\n"
                 f"🍃 درآمد رفرال: {format_toman(u.referral_earnings or 0)} تومان\n"
                 f"🔵 وضعیت: {'بن 🚫' if u.is_banned else 'فعال ✅'}")
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [ikb("🚫 بن کاربر", style=DANGER, callback_data=f"ban:{uid}"),
-         ikb("✅ آنبن کاربر", style=SUCCESS, callback_data=f"unban:{uid}")],
-        [ikb("💰 تغییر موجودی", style=PRIMARY, callback_data=f"baladj:{uid}"),
-         ikb("📦 سرویس‌ها", style=PRIMARY, callback_data=f"usvc:{uid}")],
-        [ikb("📜 تاریخچه تراکنش", style=PRIMARY, callback_data=f"hist:{uid}")],
-        [ikb("🔙 بازگشت", style=PRIMARY, callback_data="adm:users")],
-    ])
-    return info, kb
+    rows = []
+    if is_manager:
+        rows.append([ikb("🚫 بن کاربر", style=DANGER, callback_data=f"ban:{uid}"),
+                     ikb("✅ آنبن کاربر", style=SUCCESS, callback_data=f"unban:{uid}")])
+        rows.append([ikb("💰 تغییر موجودی", style=PRIMARY, callback_data=f"baladj:{uid}"),
+                     ikb("📦 سرویس‌ها", style=PRIMARY, callback_data=f"usvc:{uid}")])
+        rows.append([ikb("📜 تاریخچه تراکنش", style=PRIMARY, callback_data=f"hist:{uid}")])
+    else:
+        rows.append([ikb("📦 سرویس‌ها", style=PRIMARY, callback_data=f"usvc:{uid}")])
+    rows.append([ikb("🔙 بازگشت", style=PRIMARY, callback_data="adm:users")])
+    return info, InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def _show_user(target, uid: int, edit: bool = False):
-    info, kb = _user_detail(uid)
+async def _show_user(target, uid: int, edit: bool = False,
+                     viewer_id: int | None = None):
+    info, kb = _user_detail(uid, viewer_id=viewer_id)
     if not info:
         if edit:
             await target.edit_text("❌ کاربر یافت نشد.")
@@ -1300,7 +1385,7 @@ async def _show_user(target, uid: int, edit: bool = False):
 @_admin_only
 async def show_user_cb(call: CallbackQuery):
     uid = int(call.data.split(":")[1])
-    await _show_user(call.message, uid, edit=True)
+    await _show_user(call.message, uid, edit=True, viewer_id=call.from_user.id)
     await call.answer()
 
 
@@ -1329,41 +1414,103 @@ async def balance_adjust_start(call: CallbackQuery, state: FSMContext):
 @router.message(AdminStates.adjust_balance)
 @_manage_only
 async def balance_adjust_do(message: Message, state: FSMContext):
+    """مرحله‌ی اول تغییر موجودی: اعتبارسنجی + نمایش تأیید (هنوز اعمال نمی‌شود)."""
     data = await state.get_data()
     uid = data.get("adj_uid")
-    raw = (message.text or "").replace(",", "").replace("،", "").strip()
-    try:
-        amount = int(raw)
-    except ValueError:
-        cancel_kb = InlineKeyboardMarkup(inline_keyboard=[
-            [ikb("❌ انصراف", style=DANGER, callback_data=f"usr:{uid}" if uid else "adm:users")]])
-        await _advance(message, state, "عدد نامعتبر است. دوباره بفرستید:", reply_markup=cancel_kb)
+    amount = parse_int_in_range(message.text, min_value=-MAX_BALANCE_ADJUST,
+                                max_value=MAX_BALANCE_ADJUST)
+    cancel_kb = InlineKeyboardMarkup(inline_keyboard=[
+        [ikb("❌ انصراف", style=DANGER, callback_data=f"usr:{uid}" if uid else "adm:users")]])
+    if amount is None or amount == 0:
+        await _advance(
+            message, state,
+            f"عدد نامعتبر است. مبلغی غیرصفر بین "
+            f"{format_toman(-MAX_BALANCE_ADJUST)} و {format_toman(MAX_BALANCE_ADJUST)} "
+            f"تومان بفرستید:", reply_markup=cancel_kb)
         return
     if not uid:
         await state.clear()
         await _advance(message, state, "منقضی شد، دوباره تلاش کنید.")
         return
-    try:
-        wallet.add_balance(uid, amount, kind="admin",
-                           description=f"تنظیم دستی توسط ادمین {message.from_user.id}")
-    except Exception as e:
-        await state.clear()
-        await _advance(message, state, f"❌ خطا: {e}")
+    with get_session() as s:
+        u = s.query(User).filter_by(tg_id=uid).first()
+        if not u:
+            await state.clear()
+            await _advance(message, state, "کاربر یافت نشد.")
+            return
+        balance = u.balance or 0
+    if amount < 0 and balance + amount < 0:
+        await _advance(
+            message, state,
+            f"موجودی کاربر ({format_toman(balance)} تومان) برای کسر "
+            f"{format_toman(-amount)} تومان کافی نیست؛ موجودی منفی نمی‌شود. "
+            f"مبلغ دیگری بفرستید:", reply_markup=cancel_kb)
         return
-    log_action(message.from_user.id, "balance_adjust", f"user={uid} amount={amount}")
-    # اطلاع به کاربر
+    import secrets as _secrets
+    nonce = _secrets.token_hex(6)
+    await state.set_state(AdminStates.adjust_balance_confirm)
+    await state.update_data(adj_uid=uid, adj_amount=amount, adj_nonce=nonce)
+    verb = "افزایش" if amount > 0 else "کسر"
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        ikb("✅ تأیید و اعمال", style=SUCCESS, callback_data=f"baladjyes:{nonce}"),
+        ikb("❌ انصراف", style=DANGER, callback_data=f"usr:{uid}"),
+    ]])
+    await _advance(
+        message, state,
+        f"💰 تأیید تغییر موجودی کاربر <code>{uid}</code>\n"
+        f"موجودی فعلی: <b>{format_toman(balance)} تومان</b>\n"
+        f"{verb}: <b>{format_toman(abs(amount))} تومان</b>\n"
+        f"موجودی بعد از اعمال: <b>{format_toman(balance + amount)} تومان</b>",
+        parse_mode="HTML", reply_markup=kb)
+
+
+@router.callback_query(F.data.startswith("baladjyes:"),
+                       AdminStates.adjust_balance_confirm)
+@_manage_only
+async def balance_adjust_confirm(call: CallbackQuery, state: FSMContext):
+    """مرحله‌ی دوم: اعمال یک‌باره با nonce — دابل‌کلیک/ارسال دوباره اعمال دوم ندارد."""
+    data = await state.get_data()
+    uid = data.get("adj_uid")
+    amount = data.get("adj_amount")
+    nonce = call.data.split(":", 1)[1]
+    if not uid or amount is None or nonce != data.get("adj_nonce"):
+        await call.answer("منقضی شد، دوباره تلاش کنید.", show_alert=True)
+        return
+    # nonce قبل از اعمال مصرف و state پاک می‌شود تا کلیک دوم هیچ اثری نداشته باشد.
+    await state.clear()
     try:
-        if amount >= 0:
-            await message.bot.send_message(uid, f"🎁 مبلغ <b>{format_toman(amount)} تومان</b> به کیف پول شما اضافه شد. ✅", parse_mode="HTML")
-        else:
-            await message.bot.send_message(uid, f"➖ مبلغ <b>{format_toman(-amount)} تومان</b> از کیف پول شما کسر شد.", parse_mode="HTML")
+        await call.message.edit_reply_markup(reply_markup=None)
     except Exception:
         pass
-    await _advance(message, state,
-                   f"✅ موجودی کاربر <code>{uid}</code> به‌اندازه‌ی <b>{format_toman(amount)} تومان</b> تغییر کرد.",
-                   parse_mode="HTML")
-    await state.clear()
-    await _show_user(message, uid)
+    # بازبینی موجودی در لحظه‌ی اعمال (ممکن است بین دو مرحله عوض شده باشد).
+    with get_session() as s:
+        u = s.query(User).filter_by(tg_id=uid).first()
+        if not u:
+            await call.answer("کاربر یافت نشد", show_alert=True)
+            return
+        if amount < 0 and (u.balance or 0) + amount < 0:
+            await call.answer(
+                "موجودی کاربر دیگر کافی نیست؛ اعمال نشد.", show_alert=True)
+            return
+    try:
+        wallet.add_balance(uid, amount, kind="admin",
+                           description=f"تنظیم دستی توسط ادمین {call.from_user.id}")
+    except Exception as e:
+        await call.message.answer(f"❌ خطا: {e}", parse_mode=None)
+        return
+    log_action(call.from_user.id, "balance_adjust", f"user={uid} amount={amount}")
+    try:
+        if amount >= 0:
+            await call.bot.send_message(uid, f"🎁 مبلغ <b>{format_toman(amount)} تومان</b> به کیف پول شما اضافه شد. ✅", parse_mode="HTML")
+        else:
+            await call.bot.send_message(uid, f"➖ مبلغ <b>{format_toman(-amount)} تومان</b> از کیف پول شما کسر شد.", parse_mode="HTML")
+    except Exception:
+        pass
+    await call.answer("اعمال شد ✅")
+    await call.message.answer(
+        f"✅ موجودی کاربر <code>{uid}</code> به‌اندازه‌ی <b>{format_toman(amount)} تومان</b> تغییر کرد.",
+        parse_mode="HTML")
+    await _show_user(call.message, uid, viewer_id=call.from_user.id)
 
 
 # ---------- مدیریت سرویس‌های یک کاربر از پنل ----------
@@ -1388,20 +1535,43 @@ async def user_services(call: CallbackQuery):
     for sid, remark, status, expire_at in rows:
         info = (f"📦 سرویس #{sid}\n{remark}\nوضعیت: {status}\n"
                 f"انقضا: {jalali_or_iso(expire_at)}")
-        kb = InlineKeyboardMarkup(inline_keyboard=[[
-            ikb("🔄 تمدید", style=PRIMARY, callback_data=f"asvcrenew:{sid}"),
-            ikb("🗑 حذف", style=DANGER, callback_data=f"asvcdel:{sid}"),
-        ]])
+        kb = None
+        if repo.can_manage(call.from_user.id):
+            kb = InlineKeyboardMarkup(inline_keyboard=[[
+                ikb("🔄 تمدید", style=PRIMARY, callback_data=f"asvcrenew:{sid}"),
+                ikb("🗑 حذف", style=DANGER, callback_data=f"asvcdel:{sid}"),
+            ]])
         await call.message.answer(info, reply_markup=kb)
     await call.answer()
 
 
 @router.callback_query(F.data.startswith("asvcrenew:"))
-@_admin_only
+@_manage_only
+async def admin_service_renew_ask(call: CallbackQuery):
+    """تمدید رایگان — اول تأیید صریح (دابل‌کلیک = تمدید دوباره نمی‌شود)."""
+    sid = int(call.data.split(":")[1])
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        ikb("✅ بله، تمدید کن", style=SUCCESS, callback_data=f"asvcrenewyes:{sid}"),
+        ikb("❌ انصراف", style=DANGER, callback_data=f"admsvc:{sid}"),
+    ]])
+    await call.message.answer(
+        f"🔄 سرویس #{sid} بدون کسر از کیف‌پول تمدید شود؟", reply_markup=kb)
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("asvcrenewyes:"))
+@_manage_only
 async def admin_service_renew(call: CallbackQuery):
     sid = int(call.data.split(":")[1])
-    await call.answer("در حال تمدید...")
+    if not _claim_inflight("renew", sid):
+        await call.answer("⏳ تمدید همین سرویس در حال انجام است.", show_alert=True)
+        return
     try:
+        await call.answer("در حال تمدید...")
+        try:
+            await call.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
         res = await provisioning.renew_service(sid)
         new_expire = res.get("expire_at")
         expire_txt = f"\nانقضای جدید: {jalali_or_iso(new_expire)}" if new_expire else "\nانقضا: نامحدود"
@@ -1409,49 +1579,109 @@ async def admin_service_renew(call: CallbackQuery):
         log_action(call.from_user.id, "admin_renew", str(sid))
     except Exception as e:
         await call.message.answer(f"❌ خطا در تمدید: {e}", parse_mode=None)
+    finally:
+        _release_inflight("renew", sid)
 
 
 @router.callback_query(F.data.startswith("asvcdel:"))
-@_admin_only
+@_manage_only
+async def admin_service_delete_ask(call: CallbackQuery):
+    """حذف سرویس — اول تأیید صریح."""
+    sid = int(call.data.split(":")[1])
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        ikb("🗑 بله، حذف کن", style=DANGER, callback_data=f"asvcdelyes:{sid}"),
+        ikb("❌ انصراف", style=PRIMARY, callback_data=f"admsvc:{sid}"),
+    ]])
+    await call.message.answer(
+        f"⚠️ سرویس #{sid} از پنل و دیتابیس حذف شود؟ این کار برگشت‌پذیر نیست.",
+        reply_markup=kb)
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("asvcdelyes:"))
+@_manage_only
 async def admin_service_delete(call: CallbackQuery):
     sid = int(call.data.split(":")[1])
-    await call.answer("در حال حذف...")
+    if not _claim_inflight("delete_service", sid):
+        await call.answer("⏳ حذف همین سرویس در حال انجام است.", show_alert=True)
+        return
     try:
+        await call.answer("در حال حذف...")
+        try:
+            await call.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
         await provisioning.delete_service(sid)
         await call.message.answer(f"🗑 سرویس #{sid} از پنل و دیتابیس حذف شد.")
         log_action(call.from_user.id, "admin_delete_service", str(sid))
     except Exception as e:
         await call.message.answer(f"❌ خطا در حذف: {e}", parse_mode=None)
+    finally:
+        _release_inflight("delete_service", sid)
+
+
+def _ban_guard(actor_id: int, target_id: int) -> str:
+    """دلیل ممنوعیت بن/آنبن یا رشته‌ی خالی: مالک هرگز بن نمی‌شود و بن/آنبن
+    ادمین‌ها فقط دست مالک است (مدیر نمی‌تواند ادمین دیگری را قفل کند)."""
+    if repo.is_owner(target_id):
+        return "مالک ربات قابل بن/آنبن نیست."
+    if repo.is_admin(target_id) and not repo.is_owner(actor_id):
+        return "بن/آنبن ادمین‌ها فقط توسط مالک انجام می‌شود."
+    return ""
 
 
 @router.callback_query(F.data.startswith("ban:"))
-@_admin_only
+@_manage_only
+async def ban_user_ask(call: CallbackQuery):
+    uid = int(call.data.split(":")[1])
+    reason = _ban_guard(call.from_user.id, uid)
+    if reason:
+        await call.answer(f"⛔️ {reason}", show_alert=True)
+        return
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        ikb("🚫 بله، بن کن", style=DANGER, callback_data=f"banyes:{uid}"),
+        ikb("❌ انصراف", style=PRIMARY, callback_data=f"usr:{uid}"),
+    ]])
+    await call.message.answer(f"کاربر {uid} بن شود؟", reply_markup=kb)
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("banyes:"))
+@_manage_only
 async def ban_user(call: CallbackQuery):
     uid = int(call.data.split(":")[1])
+    reason = _ban_guard(call.from_user.id, uid)
+    if reason:
+        await call.answer(f"⛔️ {reason}", show_alert=True)
+        return
     with get_session() as s:
         u = s.query(User).filter_by(tg_id=uid).first()
         if u:
             u.is_banned = True
     await call.answer("کاربر بن شد 🚫", show_alert=True)
     log_action(call.from_user.id, "ban", str(uid))
-    await _show_user(call.message, uid, edit=True)
+    await _show_user(call.message, uid, edit=True, viewer_id=call.from_user.id)
 
 
 @router.callback_query(F.data.startswith("unban:"))
-@_admin_only
+@_manage_only
 async def unban_user(call: CallbackQuery):
     uid = int(call.data.split(":")[1])
+    reason = _ban_guard(call.from_user.id, uid)
+    if reason:
+        await call.answer(f"⛔️ {reason}", show_alert=True)
+        return
     with get_session() as s:
         u = s.query(User).filter_by(tg_id=uid).first()
         if u:
             u.is_banned = False
     await call.answer("کاربر آنبن شد ✅", show_alert=True)
     log_action(call.from_user.id, "unban", str(uid))
-    await _show_user(call.message, uid, edit=True)
+    await _show_user(call.message, uid, edit=True, viewer_id=call.from_user.id)
 
 
 @router.callback_query(F.data.startswith("hist:"))
-@_admin_only
+@_manage_only
 async def purchase_history(call: CallbackQuery):
     uid = int(call.data.split(":")[1])
     await call.answer()
@@ -1547,6 +1777,10 @@ async def cleanips_save(message: Message, state: FSMContext):
     data = await state.get_data()
     pid = data.get("panel_id")
     text = (message.text or "").strip()
+    if not text:
+        await _advance(message, state,
+                       "⚠️ لیست آی‌پی را متنی بفرستید (یا - برای پاک‌کردن).")
+        return
     if text == "-":
         ips_text = ""
     else:
@@ -2231,6 +2465,11 @@ async def panel_ib_confirm(call: CallbackQuery, state: FSMContext):
 @router.message(AdminStates.wiz_panel)
 @_manage_only
 async def panel_wiz_step(message: Message, state: FSMContext):
+    if not _require_text(message):
+        await _advance(message, state,
+                       "⚠️ این مرحله ورودی متنی می‌خواهد؛ متن را بفرستید.",
+                       reply_markup=_panel_wiz_cancel_kb())
+        return
     data = await state.get_data()
     step = data.get("step")
     mode = data.get("mode")
@@ -2322,10 +2561,10 @@ async def panel_wiz_step(message: Message, state: FSMContext):
     elif step == "capacity":
         if keep:
             val = cur.get("capacity", 1000)
-        elif text.isdigit():
+        elif parse_int_in_range(text, min_value=1, max_value=1_000_000) is not None:
             val = int(text)
         else:
-            await _advance(message, state, "لطفاً یک عدد بفرستید:", reply_markup=_panel_wiz_cancel_kb())
+            await _advance(message, state, "لطفاً یک عدد صحیح مثبت (حداکثر ۱٬۰۰۰٬۰۰۰) بفرستید:", reply_markup=_panel_wiz_cancel_kb())
             return
         await state.update_data(capacity=val)
         await _panel_ask_sni(message, state)
@@ -2359,13 +2598,13 @@ async def panel_wiz_step(message: Message, state: FSMContext):
     elif step == "price_per_gb":
         if keep:
             val = float(cur.get("price_per_gb", 0) or 0)
-        elif text == "0":
-            val = 0.0
+            if not is_finite_number(val) or val < 0:
+                val = 0.0
         else:
-            try:
-                val = float(text.replace(",", ""))
-            except ValueError:
-                await _advance(message, state, "لطفاً فقط عدد قیمت (تومان) یا 0 را بفرستید:", reply_markup=_panel_wiz_cancel_kb())
+            # قیمت منفی/NaN/inf یعنی فروش رایگان یا چاپ پول؛ رد می‌شود.
+            val = parse_amount(text, min_value=0, max_value=MAX_PRICE_PER_GB)
+            if val is None:
+                await _advance(message, state, "لطفاً فقط عدد قیمت معتبر (تومان، صفر یا مثبت) را بفرستید:", reply_markup=_panel_wiz_cancel_kb())
                 return
         await state.update_data(price_per_gb=val)
         await _panel_ask_min_gb(message, state)
@@ -2373,7 +2612,7 @@ async def panel_wiz_step(message: Message, state: FSMContext):
     elif step == "min_gb":
         if keep:
             val = int(cur.get("min_gb", 1) or 1)
-        elif text.isdigit() and int(text) >= 1:
+        elif parse_int_in_range(text, min_value=1, max_value=100_000) is not None:
             val = int(text)
         else:
             await _advance(message, state, "لطفاً یک عدد صحیح مثبت بفرستید (حداقل 1):", reply_markup=_panel_wiz_cancel_kb())
@@ -2626,6 +2865,11 @@ async def plan_type_choice(call: CallbackQuery, state: FSMContext):
 @router.message(AdminStates.wiz_plan)
 @_manage_only
 async def plan_wiz_step(message: Message, state: FSMContext):
+    if not _require_text(message):
+        await _advance(message, state,
+                       "⚠️ این مرحله ورودی متنی می‌خواهد؛ متن را بفرستید.",
+                       reply_markup=_plan_wiz_cancel_kb())
+        return
     data = await state.get_data()
     step = data.get("step")
     mode = data.get("mode")
@@ -2636,8 +2880,8 @@ async def plan_wiz_step(message: Message, state: FSMContext):
     if step == "title":
         if keep:
             val = cur.get("title")
-        elif not text:
-            await _advance(message, state, "عنوان نمی‌تواند خالی باشد. دوباره بفرستید:", reply_markup=_plan_wiz_cancel_kb())
+        elif not text or len(text) > 128:
+            await _advance(message, state, "عنوان نمی‌تواند خالی یا بلندتر از ۱۲۸ کاراکتر باشد. دوباره بفرستید:", reply_markup=_plan_wiz_cancel_kb())
             return
         else:
             val = text
@@ -2645,17 +2889,23 @@ async def plan_wiz_step(message: Message, state: FSMContext):
         await _plan_ask_category(message, state)
 
     elif step == "category":
-        val = cur.get("category") if keep else (text or "عمومی")
+        if keep:
+            val = cur.get("category")
+        elif len(text) > 64:
+            await _advance(message, state, "نام دسته‌بندی حداکثر ۶۴ کاراکتر است. دوباره بفرستید:", reply_markup=_plan_wiz_cancel_kb())
+            return
+        else:
+            val = text
         await state.update_data(category=val)
         await _plan_ask_type(message, state)
 
     elif step == "gb":
         if keep:
             val = cur.get("gb", 0)
-        elif text.isdigit():
+        elif parse_int_in_range(text, min_value=0, max_value=100_000) is not None:
             val = int(text)
         else:
-            await _advance(message, state, "لطفاً یک عدد بفرستید (0 = نامحدود):", reply_markup=_plan_wiz_cancel_kb())
+            await _advance(message, state, "لطفاً یک عدد معتبر بفرستید (0 = نامحدود):", reply_markup=_plan_wiz_cancel_kb())
             return
         await state.update_data(gb=val)
         await _plan_ask_days(message, state)
@@ -2663,10 +2913,10 @@ async def plan_wiz_step(message: Message, state: FSMContext):
     elif step == "days":
         if keep:
             val = cur.get("days", 0)
-        elif text.isdigit():
+        elif parse_int_in_range(text, min_value=0, max_value=3650) is not None:
             val = int(text)
         else:
-            await _advance(message, state, "لطفاً یک عدد بفرستید (0 = نامحدود):", reply_markup=_plan_wiz_cancel_kb())
+            await _advance(message, state, "لطفاً یک عدد معتبر بفرستید (0 = نامحدود، حداکثر ۳۶۵۰):", reply_markup=_plan_wiz_cancel_kb())
             return
         await state.update_data(days=val)
         await _plan_ask_price(message, state)
@@ -2674,11 +2924,14 @@ async def plan_wiz_step(message: Message, state: FSMContext):
     elif step == "price":
         if keep:
             val = cur.get("price", 0)
+            if not is_finite_number(val) or float(val) < 0:
+                await _advance(message, state, "قیمت فعلی نامعتبر است؛ قیمت معتبر (صفر یا مثبت) بفرستید:", reply_markup=_plan_wiz_cancel_kb())
+                return
         else:
-            try:
-                val = float(text.replace(",", ""))
-            except ValueError:
-                await _advance(message, state, "لطفاً فقط عدد قیمت (تومان) را بفرستید:", reply_markup=_plan_wiz_cancel_kb())
+            # قیمت منفی/NaN/inf یعنی کسر منفی = چاپ پول؛ رد می‌شود.
+            val = parse_amount(text, min_value=0, max_value=MAX_PLAN_PRICE)
+            if val is None:
+                await _advance(message, state, "لطفاً فقط عدد قیمت معتبر (تومان، صفر یا مثبت) را بفرستید:", reply_markup=_plan_wiz_cancel_kb())
                 return
         await state.update_data(price=val)
         await _plan_ask_desc(message, state)
@@ -2725,7 +2978,7 @@ async def plan_panel_done(call: CallbackQuery, state: FSMContext):
 
 # ============ ویرایش متن‌های ربات ============
 @router.message(Command("settext"))
-@_admin_only
+@_manage_only
 async def set_bot_text(message: Message):
     """/settext <کلید> <fa|en> <متن جدید> — بازنویسی هر متن ربات از روی پنل مدیریت.
     مثال: /settext start fa 👋 سلام {name} عزیز! ...
@@ -2770,7 +3023,7 @@ def _texts_page_kb(page: int) -> InlineKeyboardMarkup:
 
 @router.callback_query(F.data == "adm:texts")
 @router.callback_query(F.data.startswith("adm:texts:"))
-@_admin_only
+@_manage_only
 async def adm_texts(call: CallbackQuery, state: FSMContext):
     await state.clear()
     page = 0
@@ -2790,7 +3043,7 @@ async def adm_texts(call: CallbackQuery, state: FSMContext):
 
 
 @router.callback_query(F.data.startswith("edittext:"))
-@_admin_only
+@_manage_only
 async def edittext_show(call: CallbackQuery, state: FSMContext):
     _, key, page = call.data.split(":")
     fa_val, en_val = t(key, "fa"), t(key, "en")
@@ -2808,7 +3061,7 @@ async def edittext_show(call: CallbackQuery, state: FSMContext):
 
 
 @router.callback_query(F.data.startswith("edittextlang:"))
-@_admin_only
+@_manage_only
 async def edittextlang_start(call: CallbackQuery, state: FSMContext):
     _, key, lang, page = call.data.split(":")
     cur = t(key, lang)
@@ -2828,10 +3081,14 @@ async def edittextlang_start(call: CallbackQuery, state: FSMContext):
 
 
 @router.message(AdminStates.edit_text)
-@_admin_only
+@_manage_only
 async def edittext_do(message: Message, state: FSMContext):
     data = await state.get_data()
     key, lang, page = data.get("text_key"), data.get("text_lang"), data.get("text_page", "0")
+    if not _require_text(message):
+        await _advance(message, state,
+                       "⚠️ متن جدید را متنی بفرستید (یا - برای برگشت به پیش‌فرض).")
+        return
     new_text = message.text or ""
     with get_session() as s:
         row = s.query(BotText).filter_by(key=key, lang=lang).first()
@@ -2903,8 +3160,9 @@ async def discount_wiz_step(message: Message, state: FSMContext):
         [ikb("❌ انصراف", style=DANGER, callback_data="adm:discounts")]])
 
     if step == "code":
-        if not text:
-            await _advance(message, state, "کد نمی‌تواند خالی باشد. دوباره بفرستید:",
+        if not text or len(text) > 64 or not re.fullmatch(r"[A-Za-z0-9_-]+", text):
+            await _advance(message, state,
+                           "کد باید ۱ تا ۶۴ کاراکتر و فقط شامل حروف/عدد/خط تیره/زیرخط باشد. دوباره بفرستید:",
                            reply_markup=cancel_kb)
             return
         await state.update_data(code=text, step="percent")
@@ -2912,8 +3170,8 @@ async def discount_wiz_step(message: Message, state: FSMContext):
                        reply_markup=cancel_kb)
 
     elif step == "percent":
-        if not text.isdigit():
-            await _advance(message, state, "لطفاً فقط عدد درصد را بفرستید:",
+        if parse_int_in_range(text, min_value=1, max_value=100) is None:
+            await _advance(message, state, "درصد تخفیف باید عددی بین ۱ تا ۱۰۰ باشد:",
                            reply_markup=cancel_kb)
             return
         await state.update_data(percent=int(text), step="maxuses")
@@ -2921,8 +3179,8 @@ async def discount_wiz_step(message: Message, state: FSMContext):
                        reply_markup=cancel_kb)
 
     elif step == "maxuses":
-        if not text.isdigit():
-            await _advance(message, state, "لطفاً فقط عدد بفرستید (0 = نامحدود):",
+        if parse_int_in_range(text, min_value=0, max_value=1_000_000) is None:
+            await _advance(message, state, "لطفاً عدد معتبر بفرستید (0 = نامحدود):",
                            reply_markup=cancel_kb)
             return
         code = data.get("code")
@@ -2937,7 +3195,7 @@ async def discount_wiz_step(message: Message, state: FSMContext):
 
 # ============ کد تخفیف — لیست و مدیریت ============
 @router.callback_query(F.data == "adm:disc_list")
-@_admin_only
+@_manage_only
 async def adm_disc_list(call: CallbackQuery):
     with get_session() as s:
         codes = s.query(DiscountCode).order_by(DiscountCode.id.desc()).limit(20).all()
@@ -2961,7 +3219,7 @@ async def adm_disc_list(call: CallbackQuery):
 
 
 @router.callback_query(F.data.startswith("adm:disc_info:"))
-@_admin_only
+@_manage_only
 async def adm_disc_info(call: CallbackQuery):
     disc_id = int(call.data.split(":")[-1])
     with get_session() as s:
@@ -3014,6 +3272,18 @@ async def adm_disc_toggle(call: CallbackQuery):
 
 @router.callback_query(F.data.startswith("adm:disc_del:"))
 @_manage_only
+async def adm_disc_del_ask(call: CallbackQuery):
+    disc_id = int(call.data.split(":")[-1])
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        ikb("🗑 بله، حذف کن", style=DANGER, callback_data=f"adm:disc_delok:{disc_id}"),
+        ikb("❌ انصراف", style=PRIMARY, callback_data=f"adm:disc_info:{disc_id}"),
+    ]])
+    await call.message.answer("این کد تخفیف حذف شود؟", reply_markup=kb)
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("adm:disc_delok:"))
+@_manage_only
 async def adm_disc_del(call: CallbackQuery):
     disc_id = int(call.data.split(":")[-1])
     with get_session() as s:
@@ -3030,8 +3300,9 @@ async def adm_disc_del(call: CallbackQuery):
 
 # ============ فیش‌های در انتظار ============
 @router.callback_query(F.data == "adm:receipts")
-@_admin_only
-async def adm_receipts(call: CallbackQuery):
+@_manage_only
+async def adm_receipts(call: CallbackQuery, state: FSMContext):
+    await state.clear()
     with get_session() as s:
         pend = s.query(Transaction).filter_by(status="pending").all()
         lines = []
@@ -3046,7 +3317,7 @@ async def adm_receipts(call: CallbackQuery):
 
 # ============ بکاپ ============
 @router.callback_query(F.data == "adm:backup")
-@_admin_only
+@_manage_only
 async def adm_backup(call: CallbackQuery):
     from app.scheduler import do_backup
     await call.answer("در حال تهیه بکاپ...")
@@ -3119,6 +3390,18 @@ async def subbk_view(call: CallbackQuery):
 
 @router.callback_query(F.data.startswith("subbk:del:"))
 @_manage_only
+async def subbk_delete_ask(call: CallbackQuery):
+    bid = int(call.data.split(":")[2])
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        ikb("🗑 بله، حذف کن", style=DANGER, callback_data=f"subbk:delok:{bid}"),
+        ikb("❌ انصراف", style=PRIMARY, callback_data="adm:subbackups"),
+    ]])
+    await call.message.answer(f"بک‌آپ ساب #{bid} حذف شود؟", reply_markup=kb)
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("subbk:delok:"))
+@_manage_only
 async def subbk_delete(call: CallbackQuery):
     bid = int(call.data.split(":")[2])
     with get_session() as s:
@@ -3144,6 +3427,7 @@ async def subbk_add_url_start(call: CallbackQuery, state: FSMContext):
 
 
 @router.message(AdminStates.backup_add_url)
+@_manage_only
 async def subbk_add_url_finish(message: Message, state: FSMContext):
     text = (message.text or "").strip()
     if not text:
@@ -3180,6 +3464,7 @@ async def subbk_add_raw_start(call: CallbackQuery, state: FSMContext):
 
 
 @router.message(AdminStates.backup_add_raw_name)
+@_manage_only
 async def subbk_add_raw_name(message: Message, state: FSMContext):
     text = (message.text or "").strip()
     name = "" if text == "-" else text
@@ -3193,6 +3478,7 @@ async def subbk_add_raw_name(message: Message, state: FSMContext):
 
 
 @router.message(AdminStates.backup_add_raw)
+@_manage_only
 async def subbk_add_raw_finish(message: Message, state: FSMContext):
     from app.services.sub_backup import parse_config_lines
     raw_text = message.text or ""
@@ -3270,7 +3556,7 @@ async def adm_service_backup_toggle(call: CallbackQuery):
 
 # ============ تشخیص inbound_id صحیح ============
 @router.message(Command("inbounds"))
-@_admin_only
+@_manage_only
 async def list_panel_inbounds(message: Message):
     """/inbounds <panel_id> — نمایش ID واقعی اینباندهای پنل برای رفع خطای addClient"""
     parts = (message.text or "").split()
@@ -3310,7 +3596,7 @@ async def list_panel_inbounds(message: Message):
 
 
 @router.message(Command("setinbound"))
-@_admin_only
+@_manage_only
 async def set_panel_inbound(message: Message):
     """/setinbound <panel_id> <inbound_id> — اصلاح سریع inbound_id یک پنل"""
     parts = (message.text or "").split()
@@ -3328,7 +3614,7 @@ async def set_panel_inbound(message: Message):
 
 
 @router.message(Command("setinbounds"))
-@_admin_only
+@_manage_only
 async def set_panel_inbounds(message: Message):
     """/setinbounds <panel_id> <id1,id2,...> — تنظیم سریع چند inbound قابل‌فروش
     روی یک پنل بدون رفتن داخل ویزارد کامل ویرایش پنل (مثلاً وقتی یک inbound از
@@ -3364,15 +3650,20 @@ async def set_panel_inbounds(message: Message):
 
 # ============ تنظیم نرخ ارز ============
 @router.message(Command("setrate"))
-@_admin_only
+@_manage_only
 async def set_rate(message: Message):
     """/setrate usd_toman 70000  یا  /setrate star_usd 0.015"""
     parts = (message.text or "").split()
     if len(parts) != 3:
         await message.answer("فرمت: /setrate usd_toman 70000\nیا: /setrate star_usd 0.015")
         return
-    set_setting(parts[1], parts[2])
-    await message.answer(f"✅ نرخ {parts[1]} روی {parts[2]} تنظیم شد.")
+    ok, result = validate_rate_setting(parts[1], parts[2])
+    if not ok:
+        await message.answer(f"❌ {result}")
+        return
+    set_setting(parts[1], result)
+    log_action(message.from_user.id, "set_rate", f"{parts[1]}={result}")
+    await message.answer(f"✅ نرخ {parts[1]} روی {result} تنظیم شد.")
 
 
 # ============ پاسخ به تیکت ============
@@ -3568,6 +3859,9 @@ async def adm_ticket_reply_start(call: CallbackQuery, state: FSMContext):
 @router.message(AdminStates.ticket_reply)
 @_admin_only
 async def adm_ticket_reply_do(message: Message, state: FSMContext):
+    if not _require_text(message):
+        await message.answer("⚠️ پاسخ تیکت را متنی بفرستید یا /cancel بزنید.")
+        return
     data = await state.get_data()
     tid = data.get("reply_tid")
     old_id = data.get("ui_msg_id")
@@ -3647,7 +3941,7 @@ async def _render_settings(call: CallbackQuery) -> None:
 
 
 @router.callback_query(F.data == "adm:settings")
-@_admin_only
+@_manage_only
 async def adm_settings(call: CallbackQuery, state: FSMContext):
     await state.clear()
     await _render_settings(call)
@@ -3753,11 +4047,21 @@ async def setemoji_do(message: Message, state: FSMContext):
             "دوباره همون ایموجی پریمیوم رو بفرست، یا /cancel برای انصراف.")
         return
     saved = []
+    # offsetهای entity تلگرام بر حسب واحد UTF-16 هستند، نه ایندکس پایتون.
+    utf16 = message.text.encode("utf-16-le")
     for ent in custom_ones:
-        char = message.text[ent.offset: ent.offset + ent.length]
-        register_emoji(char, ent.custom_emoji_id)
+        raw = utf16[ent.offset * 2:(ent.offset + ent.length) * 2]
+        char = raw.decode("utf-16-le", errors="ignore")
+        try:
+            register_emoji(char, ent.custom_emoji_id)
+        except ValueError:
+            continue
         saved.append(char)
         log_action(message.from_user.id, "set_premium_emoji", f"{char}={ent.custom_emoji_id}")
+    if not saved:
+        await _advance(message, state,
+                       "❌ ایموجی معتبری ثبت نشد. دوباره همان ایموجی پریمیوم را بفرستید، یا /cancel.")
+        return
     await _advance(message, state,
                    f"✅ ثبت شد: {' '.join(saved)}\nمی‌تونی ایموجی بعدی رو هم بفرستی، یا /cancel برای پایان.")
 
@@ -3839,6 +4143,10 @@ async def setbiz_do(message: Message, state: FSMContext):
     if not key or key not in EDITABLE_KEYS:
         await state.clear()
         await _advance(message, state, "منقضی شد، دوباره تلاش کنید.")
+        return
+    if not _require_text(message):
+        await _advance(message, state,
+                       "⚠️ مقدار جدید را متنی بفرستید (برای خالی‌کردن: -).")
         return
     val = (message.text or "").strip()
     if val == "-":
@@ -3977,19 +4285,38 @@ async def adm_restore_apply(call: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     path = data.get("restore_path")
     kind = data.get("restore_kind")
-    await state.clear()
     if not path or not os.path.exists(path):
+        await state.clear()
         await call.answer("فایل منقضی شد، دوباره تلاش کنید", show_alert=True)
         return
     await call.answer("در حال بازیابی…")
 
-    # ابتدا یک بکاپ ایمنی از وضعیت فعلی برای ادمین بفرست (برای بازگشت احتمالی)
+    # بکاپ ایمنی از وضعیت فعلی اجباری است: اگر ساخته/ارسال نشود، بازیابی
+    # متوقف می‌شود (قبلاً خطا بلعیده می‌شد و داده‌ی فعلی بدون راه برگشت
+    # جایگزین می‌شد). do_backup در موفقیت last_backup_at را به‌روز می‌کند؛
+    # تغییر نکردنش یعنی بکاپ انجام نشده است.
+    from app.scheduler import do_backup
+    backup_before = get_setting("last_backup_at", "")
     try:
-        from app.scheduler import do_backup
         await call.message.answer("💾 ابتدا بکاپ ایمنی از وضعیت فعلی ارسال می‌شود…")
         await do_backup(call.bot, call.from_user.id)
-    except Exception:
-        pass
+    except Exception as e:
+        await call.message.answer(
+            f"❌ بکاپ ایمنی ناموفق بود و بازیابی متوقف شد:\n{e}\n"
+            "مشکل بکاپ را حل کنید و دوباره «تأیید و بازیابی» را بزنید.",
+            parse_mode=None)
+        return
+    if get_setting("last_backup_at", "") == backup_before:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            ikb("✅ تلاش دوباره برای بازیابی", style=SUCCESS, callback_data="restore:yes"),
+            ikb("❌ انصراف", style=DANGER, callback_data="restore:no"),
+        ]])
+        await call.message.answer(
+            "❌ بکاپ ایمنی ساخته/ارسال نشد و بازیابی متوقف شد تا داده‌ی "
+            "فعلی بدون راه برگشت از بین نرود. مشکل بکاپ را حل کنید و "
+            "دوباره تلاش کنید.", reply_markup=kb)
+        return
+    await state.clear()
 
     from app.services import backup_restore as br
     try:

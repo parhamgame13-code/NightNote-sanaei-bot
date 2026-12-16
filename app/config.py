@@ -8,6 +8,7 @@
 """بارگذاری تنظیمات از فایل .env"""
 from __future__ import annotations
 
+import math
 import os
 from functools import lru_cache
 from typing import List
@@ -15,6 +16,23 @@ from typing import List
 from dotenv import load_dotenv
 
 load_dotenv()
+
+
+def _int_env(name: str, default: int) -> int:
+    """خواندن عدد صحیح از env؛ مقدار خراب/خالی = پیش‌فرض (نه کرش استارت)."""
+    try:
+        return int((os.getenv(name, "") or "").strip() or default)
+    except ValueError:
+        return default
+
+
+def _float_env(name: str, default: float) -> float:
+    """خواندن عدد اعشاری از env؛ مقدار خراب/NaN/inf = پیش‌فرض."""
+    try:
+        val = float((os.getenv(name, "") or "").strip() or default)
+    except ValueError:
+        return default
+    return val if math.isfinite(val) else default
 
 
 def _ids(raw: str) -> List[int]:
@@ -45,12 +63,12 @@ class Settings:
     RECEIPT_CHANNEL_ID: str = os.getenv("RECEIPT_CHANNEL_ID", "")
 
     # Backups
-    BACKUP_INTERVAL_HOURS: int = int(os.getenv("BACKUP_INTERVAL_HOURS", "12") or 12)
+    BACKUP_INTERVAL_HOURS: int = _int_env("BACKUP_INTERVAL_HOURS", 12)
     BACKUP_CHAT_ID: str = os.getenv("BACKUP_CHAT_ID", "")
 
     # ====== بررسی انقضای سرویس‌ها ======
     # هر چند دقیقه جاب غیرفعال‌سازی سرویس‌های منقضی اجرا شود (پیش‌فرض ۵ دقیقه).
-    EXPIRE_CHECK_MINUTES: int = int(os.getenv("EXPIRE_CHECK_MINUTES", "5") or 5)
+    EXPIRE_CHECK_MINUTES: int = _int_env("EXPIRE_CHECK_MINUTES", 5)
 
     # ====== CoinGecko (قیمت زنده رمزارز مثل TON) ======
     # کلید را در .env بگذارید (روی سرور خارجی هم کار می‌کند)
@@ -63,7 +81,7 @@ class Settings:
     COINGECKO_KEY_HEADER: str = os.getenv(
         "COINGECKO_KEY_HEADER", "x-cg-demo-api-key").strip()
     # هر چند دقیقه قیمت رمزارزها به‌روزرسانی شوند
-    PRICE_REFRESH_MINUTES: int = int(os.getenv("PRICE_REFRESH_MINUTES", "10") or 10)
+    PRICE_REFRESH_MINUTES: int = _int_env("PRICE_REFRESH_MINUTES", 10)
 
     # ====== بیت‌پین Bitpin (نرخ زنده دلار→تومان) ======
     # نرخ دلار از قیمت لحظه‌ای جفت‌ارز USDT/تومان در صرافی بیت‌پین خوانده می‌شود.
@@ -76,7 +94,7 @@ class Settings:
     # نماد جفت‌ارز تتر/تومان در بیت‌پین (IRT = تومان، نه ریال؛ تقسیم بر ۱۰ لازم نیست)
     BITPIN_USDT_SYMBOL: str = os.getenv("BITPIN_USDT_SYMBOL", "USDT_IRT").strip()
     # ضریب کالیبراسیون (پیش‌فرض 1.0 = بدون تغییر). اگر خواستید کمی بالاتر/پایین‌تر از نرخ تتر باشد تنظیم کنید
-    BITPIN_FACTOR: float = float(os.getenv("BITPIN_FACTOR", "1.0") or 1.0)
+    BITPIN_FACTOR: float = _float_env("BITPIN_FACTOR", 1.0)
 
     # ====== TON (تأیید خودکار پرداخت روی بلاکچین) ======
     # آدرس دریافت TON از تنظیمات کسب‌وکار (ton_wallet) خوانده می‌شود؛ CRYPTO_WALLET هم fallback آن است.
@@ -84,25 +102,25 @@ class Settings:
     TON_API_BASE: str = os.getenv("TON_API_BASE", "https://toncenter.com/api/v2").strip()
     TONCENTER_API_KEY: str = os.getenv("TONCENTER_API_KEY", "").strip()
     # درصد تلورانس مبلغ TON (به‌خاطر نوسان لحظه‌ای قیمت و کارمزد). 3% پیش‌فرض.
-    TON_TOLERANCE_PCT: float = float(os.getenv("TON_TOLERANCE_PCT", "3") or 3)
+    TON_TOLERANCE_PCT: float = _float_env("TON_TOLERANCE_PCT", 3)
     # هر چند دقیقه پرداخت‌های TON در انتظار، روی بلاکچین بررسی شوند
-    TON_CHECK_MINUTES: int = int(os.getenv("TON_CHECK_MINUTES", "2") or 2)
+    TON_CHECK_MINUTES: int = _int_env("TON_CHECK_MINUTES", 2)
     # حداکثر سن (ساعت) یک پرداخت TON در انتظار قبل از انقضای خودکار آن
-    TON_PENDING_MAX_HOURS: int = int(os.getenv("TON_PENDING_MAX_HOURS", "2") or 2)
+    TON_PENDING_MAX_HOURS: int = _int_env("TON_PENDING_MAX_HOURS", 2)
 
     # ====== ضد اسپم/فلود ======
     # حداقل فاصله‌ی زمانی (ثانیه) بین دو پیام/کلیک متوالی هر کاربر
-    THROTTLE_RATE: float = float(os.getenv("THROTTLE_RATE", "0.6") or 0.6)
+    THROTTLE_RATE: float = _float_env("THROTTLE_RATE", 0.6)
 
     # ====== تست رایگان ======
     FREE_TRIAL_ENABLED: bool = (
         os.getenv("FREE_TRIAL_ENABLED", "true").lower() in ("1", "true", "yes", "on")
     )
-    FREE_TRIAL_MB: int = int(os.getenv("FREE_TRIAL_MB", "100") or 100)        # حجم تست (مگابایت)
-    FREE_TRIAL_HOURS: float = float(os.getenv("FREE_TRIAL_HOURS", "2") or 2)  # مدت تست (ساعت)
-    FREE_TRIAL_MAX: int = int(os.getenv("FREE_TRIAL_MAX", "3") or 3)          # حداکثر دفعات هر کاربر
+    FREE_TRIAL_MB: int = _int_env("FREE_TRIAL_MB", 100)        # حجم تست (مگابایت)
+    FREE_TRIAL_HOURS: float = _float_env("FREE_TRIAL_HOURS", 2)  # مدت تست (ساعت)
+    FREE_TRIAL_MAX: int = _int_env("FREE_TRIAL_MAX", 3)          # حداکثر دفعات هر کاربر
     # اگر بخواهید تست فقط روی یک پنل خاص ساخته شود، آیدی آن پنل را بگذارید (0 = هر پنل فعال)
-    FREE_TRIAL_PANEL_ID: int = int(os.getenv("FREE_TRIAL_PANEL_ID", "0") or 0)
+    FREE_TRIAL_PANEL_ID: int = _int_env("FREE_TRIAL_PANEL_ID", 0)
 
     # ====== ساب‌سرور (لینک اشتراک دائمی با صفحه‌ی HTML + آی‌پی‌های تمیز) ======
     # روشن/خاموش‌بودن وب‌سرور داخلی ربات (کنار Polling بالا می‌آید)
@@ -111,20 +129,24 @@ class Settings:
     )
     # روی این هاست/پورت داخلی گوش می‌دهد؛ در جلو، Nginx با دامنه/HTTPS پراکسی می‌کند
     WEB_HOST: str = os.getenv("WEB_HOST", "127.0.0.1").strip()
-    WEB_PORT: int = int(os.getenv("WEB_PORT", "8080") or 8080)
+    WEB_PORT: int = _int_env("WEB_PORT", 8080)
     # آدرس عمومیِ نهایی (دامنه‌ای که روی آن Nginx/HTTPS تنظیم کرده‌اید)، بدون اسلش پایانی
     # مثال: https://sub.example.com — اگر خالی بماند، لینک ساب زیبا ساخته نمی‌شود.
     PUBLIC_BASE_URL: str = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
     # نام برند/بات که در صفحه‌ی HTML ساب نمایش داده می‌شود
     SUB_BRAND_NAME: str = os.getenv("SUB_BRAND_NAME", "My VPN").strip()
     # پیش‌فرض تعداد کانفیگ‌های آی‌پی‌تمیز که به هر ساب اضافه می‌شود (از پنل مدیریت هم قابل تغییر است)
-    CLEAN_IP_COUNT: int = int(os.getenv("CLEAN_IP_COUNT", "5") or 5)
+    CLEAN_IP_COUNT: int = _int_env("CLEAN_IP_COUNT", 5)
 
     def validate(self) -> None:
         if not self.BOT_TOKEN:
             raise RuntimeError("BOT_TOKEN در فایل .env تنظیم نشده است")
         if not self.ADMIN_IDS:
             raise RuntimeError("حداقل یک ADMIN_IDS در فایل .env لازم است")
+        # fail-closed: بدون ENCRYPTION_KEY ربات بالا نمی‌آید (کلید موقت
+        # تصادفی یعنی از دست رفتن پسورد/توکن پنل‌ها بعد از ری‌استارت).
+        from app.utils.crypto import validate_encryption_key
+        validate_encryption_key()
 
 
 @lru_cache

@@ -11,7 +11,7 @@ from __future__ import annotations
 import datetime as dt
 
 from sqlalchemy import (
-    BigInteger, Boolean, Column, DateTime, Float, ForeignKey, Integer,
+    BigInteger, Boolean, Column, DateTime, Float, ForeignKey, Index, Integer,
     String, Text, UniqueConstraint,
 )
 from sqlalchemy.orm import declarative_base, relationship
@@ -252,6 +252,13 @@ class TrafficSnapshot(Base):
 
 class Transaction(Base):
     __tablename__ = "transactions"
+    # شناسه‌ی خارجیِ یکتای پرداخت (charge_id استارز / هش TON / هش فیش) به‌ازای
+    # هر kind فقط یک بار ثبت می‌شود — ستون idempotency پرداخت‌ها. NULL یعنی
+    # «شناسه‌ی خارجی ندارد» و در ایندکس یکتا با بقیه برخورد نمی‌کند.
+    __table_args__ = (
+        Index("uq_transactions_kind_external_ref", "kind", "external_ref",
+              unique=True),
+    )
 
     id = Column(Integer, primary_key=True)
     user_id = Column(Integer, ForeignKey("users.id"))
@@ -259,9 +266,12 @@ class Transaction(Base):
     kind = Column(String(16), default="wallet")
     status = Column(String(16), default="approved")
     description = Column(Text, default="")
-    receipt_file_id = Column(String(255), default="")
+    receipt_file_id = Column(String(512), default="")
     ton_amount = Column(Float, default=0.0)
-    pay_code = Column(String(32), default="", index=True)
+    # charge_id تلگرام می‌تواند از ۳۲ کاراکتر بلندتر باشد؛ ستون پهن‌تر شد تا
+    # روی MySQL بریده نشود (refund به مقدار کامل نیاز دارد).
+    pay_code = Column(String(128), default="", index=True)
+    external_ref = Column(String(191), nullable=True, default=None, index=True)
     created_at = Column(DateTime, default=now)
 
     user = relationship("User", back_populates="transactions")

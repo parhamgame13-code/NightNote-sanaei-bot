@@ -53,6 +53,7 @@ class AdminStates(StatesGroup):
     ticket_reply = State()
     set_biz = State()
     adjust_balance = State()
+    adjust_balance_confirm = State()  # تأیید نهایی تغییر موجودی (ضد دابل‌کلیک/اشتباه)
     restore_wait = State()
     broadcast_confirm = State()  # تأیید پیام همگانی پس از پیش‌نمایش
     # مدیریت ادمین‌ها (بخش F)

@@ -104,6 +104,99 @@ def _run_migrations() -> None:
     # لینک ساب زیبای وب‌سرور داخلی
     _add_column_if_missing("services", "sub_token", "sub_token VARCHAR(64)")
     _backfill_sub_tokens()
+    # idempotency پرداخت‌ها: شناسه‌ی خارجی یکتا (charge_id استارز، هش TON،
+    # هش فیش کارت) + پهن‌تر شدن pay_code برای charge_id های بلند.
+    _add_column_if_missing("transactions", "external_ref",
+                           "external_ref VARCHAR(191) NULL")
+    _widen_pay_code_column()
+    _backfill_external_refs()
+    _create_unique_index_if_missing(
+        "transactions", "uq_transactions_kind_external_ref",
+        ("kind", "external_ref"))
+
+
+def _widen_pay_code_column() -> None:
+    """pay_code از VARCHAR(32) به VARCHAR(128) — فقط MySQL نیاز دارد؛
+    SQLite طول رشته را enforce نمی‌کند و Postgres هم با همین دستور سازگار است."""
+    if engine.dialect.name not in ("mysql", "postgresql"):
+        return
+    from sqlalchemy import inspect, text
+    inspector = inspect(engine)
+    if "transactions" not in inspector.get_table_names():
+        return
+    for col in inspector.get_columns("transactions"):
+        if col["name"] == "pay_code":
+            length = getattr(col["type"], "length", None)
+            if length is not None and length >= 128:
+                return
+            break
+    else:
+        return
+    ddl = ("ALTER TABLE transactions MODIFY pay_code VARCHAR(128) DEFAULT ''"
+           if engine.dialect.name == "mysql" else
+           "ALTER TABLE transactions ALTER COLUMN pay_code TYPE VARCHAR(128)")
+    with engine.connect() as conn:
+        conn.execute(text(ddl))
+        conn.commit()
+
+
+def _backfill_external_refs() -> None:
+    """پر کردن external_ref برای تراکنش‌های قدیمی از روی داده‌ی موجود، تا
+    ایندکس یکتا روی دیتابیس قدیمی هم بدون از دست رفتن داده ساخته شود:
+      • Stars: charge_id داخل pay_code است.
+      • TON: هش داخل description با قالب «| TON tx: <hash>» ذخیره شده.
+      • فیش کارت: receipt_file_id (بهترین شناسه‌ی موجود در داده‌ی قدیمی).
+    اگر شناسه‌ای تکراری بود (پرداخت دوباره‌ی قدیمی)، فقط اولین ردیف آن را
+    نگه می‌دارد و بقیه NULL می‌مانند — هیچ ردیفی حذف یا تغییر مبلغ نمی‌دهد.
+    """
+    import re
+
+    from app.database.models import Transaction
+
+    with get_session() as s:
+        rows = (s.query(Transaction)
+                .filter(Transaction.external_ref.is_(None))
+                .order_by(Transaction.id.asc()).all())
+        seen: set[tuple[str, str]] = {
+            (kind, ref) for kind, ref in
+            s.query(Transaction.kind, Transaction.external_ref)
+            .filter(Transaction.external_ref.isnot(None)).all()
+        }
+        for tx in rows:
+            ref = None
+            if tx.kind == "stars" and (tx.pay_code or "").strip():
+                ref = f"stars:{tx.pay_code.strip()}"
+            elif tx.kind == "ton":
+                m = re.search(r"TON tx:\s*(\S+)", tx.description or "")
+                if m:
+                    ref = f"ton:{m.group(1)}"
+            elif tx.kind in ("card", "crypto") and (tx.receipt_file_id or "").strip():
+                ref = f"rcpt-legacy:{tx.receipt_file_id.strip()}"
+            if ref and (tx.kind, ref) not in seen:
+                tx.external_ref = ref[:191]
+                seen.add((tx.kind, ref))
+
+
+def _create_unique_index_if_missing(table: str, name: str,
+                                    columns: tuple[str, ...]) -> None:
+    """ساخت ایندکس یکتا اگر وجود ندارد (idempotent؛ داده‌ی تکراری قبلش با
+    _backfill_external_refs خنثی شده است)."""
+    from sqlalchemy import inspect, text
+    inspector = inspect(engine)
+    if table not in inspector.get_table_names():
+        return
+    existing = {ix["name"] for ix in inspector.get_indexes(table)}
+    # ایندکس یکتای هم‌ستون با نام دیگر هم کافی است (مثلاً ساخت create_all)
+    for ix in inspector.get_indexes(table):
+        if ix.get("unique") and tuple(ix.get("column_names") or ()) == columns:
+            return
+    if name in existing:
+        return
+    cols = ", ".join(columns)
+    with engine.connect() as conn:
+        conn.execute(text(
+            f"CREATE UNIQUE INDEX {name} ON {table} ({cols})"))
+        conn.commit()
 
 
 def _backfill_sub_tokens() -> None:

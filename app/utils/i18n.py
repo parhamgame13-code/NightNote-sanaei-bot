@@ -17,14 +17,42 @@ from app.config import settings
 
 _LOCALE_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "locales")
 
+# فقط این زبان‌ها فایل locale دارند. هر مقدار دیگری (از جمله تلاش برای
+# path traversal مثل "../../.env" از راه setlang) به زبان پیش‌فرض برمی‌گردد
+# و هرگز به‌عنوان مسیر فایل استفاده نمی‌شود.
+SUPPORTED_LANGS = ("fa", "en")
+
+
+def normalize_lang(lang: str | None) -> str:
+    """زبان معتبر برگردان؛ ورودی نامعتبر/خطرناک = پیش‌فرض."""
+    if lang in SUPPORTED_LANGS:
+        return lang
+    default = settings.DEFAULT_LANG
+    return default if default in SUPPORTED_LANGS else "fa"
+
 
 @lru_cache
 def _load(lang: str) -> Dict[str, str]:
+    lang = normalize_lang(lang)
     path = os.path.join(_LOCALE_DIR, f"{lang}.json")
-    if not os.path.exists(path):
-        path = os.path.join(_LOCALE_DIR, f"{settings.DEFAULT_LANG}.json")
+    # دفاع دوم: مسیر نهایی حتماً داخل پوشه‌ی locales باشد.
+    if os.path.commonpath([os.path.abspath(path),
+                            os.path.abspath(_LOCALE_DIR)]) != os.path.abspath(_LOCALE_DIR):
+        path = os.path.join(_LOCALE_DIR, "fa.json")
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+def _safe_format(text: str, kwargs: dict) -> str:
+    """str.format با گارد: متن ویرایش‌شده توسط ادمین اگر placeholder خراب
+    داشته باشد ({}، {ناموجود}، {0}، آکولاد تنها) نباید هندلر را بترکاند —
+    در آن صورت خود متن بدون جایگزینی برمی‌گردد."""
+    if not kwargs:
+        return text
+    try:
+        return text.format(**kwargs)
+    except (KeyError, IndexError, ValueError, AttributeError, TypeError):
+        return text
 
 
 def t(key: str, lang: str | None = None, **kwargs) -> str:
@@ -38,7 +66,7 @@ def t(key: str, lang: str | None = None, **kwargs) -> str:
     app.keyboards.styled.ikb/kbtn — هر دو از همان app.utils.premium_emoji
     استفاده می‌کنند، فقط هرکدام روی خروجی نهایی خودشان.
     """
-    lang = lang or settings.DEFAULT_LANG
+    lang = normalize_lang(lang or settings.DEFAULT_LANG)
     # اول از دیتابیس (متن‌های قابل ویرایش) بخوان
     try:
         from app.database.db import get_session
@@ -46,20 +74,17 @@ def t(key: str, lang: str | None = None, **kwargs) -> str:
         with get_session() as s:
             row = s.query(BotText).filter_by(key=key, lang=lang).first()
             if row and row.value:
-                return row.value.format(**kwargs) if kwargs else row.value
+                return _safe_format(row.value, kwargs)
     except Exception:
         pass
     data = _load(lang)
     text = data.get(key, key)
-    try:
-        return text.format(**kwargs) if kwargs else text
-    except (KeyError, IndexError):
-        return text
+    return _safe_format(text, kwargs)
 
 
 def list_keys() -> list[str]:
     """لیست تمام کلیدهای متن قابل‌ویرایش ربات (برای نمایش در پنل مدیریت)."""
-    return sorted(_load(settings.DEFAULT_LANG).keys())
+    return sorted(_load(normalize_lang(settings.DEFAULT_LANG)).keys())
 
 
 # برچسب فارسی هر کلید برای نمایش خوانا در پنل «ویرایش متن‌ها»

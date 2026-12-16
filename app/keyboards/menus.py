@@ -14,6 +14,8 @@
 """
 from __future__ import annotations
 
+import hashlib
+
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.keyboards.styled import DANGER, PRIMARY, SUCCESS, ikb
@@ -79,8 +81,42 @@ def wallet_page_kb(lang: str) -> InlineKeyboardMarkup:
     ])
 
 
+def category_callback_data(category: str) -> str:
+    """callback_data دسته‌بندی با سقف ۶۴ بایتی تلگرام.
+
+    نام دسته‌ی فارسی بلند در UTF-8 از ۶۴ بایت رد می‌شود و تلگرام کل کیبورد
+    را رد می‌کند؛ برای آن‌ها به‌جای خود نام، هش کوتاهش می‌رود
+    (cat:#<hash>) و هندلر با resolve_category_callback نام را از روی لیست
+    دسته‌های موجود پیدا می‌کند. نام‌های کوتاه مثل قبل cat:<نام> می‌مانند
+    تا کیبوردهای قدیمی هم کار کنند.
+    """
+    raw = f"cat:{category}"
+    if len(raw.encode("utf-8")) <= 64 and ":" not in category \
+            and not category.startswith("#"):
+        return raw
+    digest = hashlib.sha256(category.encode("utf-8")).hexdigest()[:16]
+    return f"cat:#{digest}"
+
+
+def resolve_category_callback(data: str, categories: list[str]) -> str | None:
+    """برگرداندن نام دسته از callback_data ساخته‌شده با category_callback_data.
+    برای فرم قدیمی cat:<نام> خود نام برمی‌گردد؛ برای فرم هشی، دسته‌ای از
+    لیست که هشش یکی است. پیدا نشد = None."""
+    if not data or not data.startswith("cat:"):
+        return None
+    value = data.split(":", 1)[1]
+    if value.startswith("#"):
+        for cat in categories:
+            digest = hashlib.sha256(cat.encode("utf-8")).hexdigest()[:16]
+            if digest == value[1:]:
+                return cat
+        return None
+    return value or None
+
+
 def categories_kb(categories: list[str], lang: str) -> InlineKeyboardMarkup:
-    rows = [[ikb(c, style=PRIMARY, callback_data=f"cat:{c}")] for c in categories]
+    rows = [[ikb(c, style=PRIMARY, callback_data=category_callback_data(c))]
+            for c in categories]
     rows.append([_home_btn(lang)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 

@@ -27,7 +27,7 @@ from aiogram.client.default import Default
 from aiogram.client.session.middlewares.base import BaseRequestMiddleware
 from aiogram.methods import EditMessageText, SendMessage
 
-from app.utils.premium_emoji import is_premium_active, render_message_emoji
+from app.utils.premium_emoji import render_message_emoji
 
 log = logging.getLogger("premium_emoji")
 
@@ -46,23 +46,21 @@ class PremiumEmojiRequestMiddleware(BaseRequestMiddleware):
     ) -> Any:
         if isinstance(method, _TEXT_METHODS):
             pm = getattr(method, "parse_mode", None)
-            # None یا سنتینلِ حل‌نشده‌ی Default → یعنی پیش‌فرض بات (HTML) اعمال
-            # خواهد شد؛ رشته‌ی صریح "HTML" هم که خودش قابل‌قبول است.
-            safe = pm is None or isinstance(pm, Default) or pm == "HTML"
+            # فقط وقتی پیام واقعاً با HTML رندر می‌شود تگ <tg-emoji> معنا دارد:
+            #   • parse_mode="HTML" صریح، یا
+            #   • سنتینل Default (یعنی پیش‌فرض بات، که در bot.py روی HTML است).
+            # parse_mode=None صریح یعنی «متن ساده» — دست‌کاری‌اش تگ خام را
+            # جلوی چشم کاربر می‌گذارد، پس رد می‌شود. پیام‌های دارای entities
+            # هم رد می‌شوند: درج تگ، offsetهای entityها را جابه‌جا و پیام
+            # را خراب می‌کند (تلگرام parse_mode+entities را با هم نمی‌پذیرد).
+            safe = isinstance(pm, Default) or pm == "HTML"
+            entities = getattr(method, "entities", None)
             text = getattr(method, "text", None)
-            if safe and text:
-                new_text = render_message_emoji(text)
-                changed = new_text != text
-                method.text = new_text
-                # لاگ تشخیصی موقت — با پیشوند PREMIUM_EMOJI_DEBUG قابل grep است.
-                log.info(
-                    "PREMIUM_EMOJI_DEBUG method=%s active=%s pm_type=%s changed=%s text_head=%r",
-                    type(method).__name__, is_premium_active(), type(pm).__name__,
-                    changed, text[:30],
-                )
-            elif text:
-                log.info(
-                    "PREMIUM_EMOJI_DEBUG SKIPPED method=%s pm=%r pm_type=%s text_head=%r",
-                    type(method).__name__, pm, type(pm).__name__, text[:30],
-                )
+            if safe and text and not entities:
+                try:
+                    method.text = render_message_emoji(text)
+                except Exception:
+                    # ایموجی پریمیوم تزئینی است؛ خطایش هرگز نباید ارسال
+                    # پیام اصلی را خراب کند — متن اصلی دست‌نخورده می‌رود.
+                    log.exception("premium emoji render failed; sending original")
         return await make_request(bot, method)

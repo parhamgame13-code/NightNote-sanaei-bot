@@ -16,28 +16,25 @@ from aiogram.types import CallbackQuery, Message
 from app.keyboards.menus import force_join_kb, lang_kb, main_menu_kb
 from app.services import referral, repo
 from app.services.settings_store import free_trial_enabled, get_force_channels
+from app.middlewares.guard import not_joined_channels
 from app.utils.helpers import esc
-from app.utils.i18n import t
+from app.utils.i18n import SUPPORTED_LANGS, normalize_lang, t
 
 router = Router()
 
 
-async def _is_member(bot, channel: str, user_id: int) -> bool:
-    if not channel:
-        return True
-    try:
-        member = await bot.get_chat_member(f"@{channel}", user_id)
-        return member.status in ("member", "administrator", "creator")
-    except Exception:
-        return True
-
-
 async def _not_joined_channels(bot, user_id: int) -> list[str]:
-    pending = []
-    for ch in get_force_channels():
-        if not await _is_member(bot, ch, user_id):
-            pending.append(ch)
-    return pending
+    """کانال‌های عضو‌نشده — fail-closed: خطای API یعنی «عضویت تأیید نشد»
+    و همه‌ی کانال‌ها pending حساب می‌شوند (قبلاً هر خطایی یعنی عضو است و
+    عضویت اجباری با یک خطای شبکه دور زده می‌شد). اجرای اصلی روی همه‌ی
+    هندلرها با ForceJoinMiddleware است؛ اینجا فقط برای /start و checkjoin."""
+    channels = get_force_channels()
+    if not channels:
+        return []
+    try:
+        return await not_joined_channels(bot, user_id, channels)
+    except Exception:
+        return channels
 
 
 async def _grant_referral_signup_gb(bot, user_id: int) -> None:
@@ -184,7 +181,8 @@ async def check_join(call: CallbackQuery, state: FSMContext):
 
 
 @router.callback_query(F.data == "menu:lang")
-async def choose_lang(update):
+async def choose_lang(update, state: FSMContext):
+    await state.clear()
     if isinstance(update, CallbackQuery):
         try:
             await update.message.edit_text(
@@ -205,8 +203,11 @@ async def choose_lang(update):
 
 
 @router.callback_query(F.data.startswith("setlang:"))
-async def set_lang(call: CallbackQuery):
-    lang = call.data.split(":")[1]
+async def set_lang(call: CallbackQuery, state: FSMContext):
+    await state.clear()
+    raw = call.data.split(":", 1)[1]
+    # فقط زبان‌های پشتیبانی‌شده؛ مقدار دستکاری‌شده (مثل ../) ذخیره نمی‌شود.
+    lang = raw if raw in SUPPORTED_LANGS else normalize_lang(raw)
     repo.set_lang(call.from_user.id, lang)
     kb = _main_kb(lang, repo.is_admin(call.from_user.id))
     try:

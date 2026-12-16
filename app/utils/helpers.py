@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import html
+import math
 import re
 
 
@@ -100,7 +101,57 @@ def progress_bar(fraction: float, length: int = 10) -> str:
 
 
 def format_toman(amount: float) -> str:
-    return f"{int(amount):,}"
+    try:
+        val = float(amount)
+    except (TypeError, ValueError):
+        return "—"
+    if not math.isfinite(val):
+        return "—"
+    return f"{int(val):,}"
+
+
+# ==================== اعتبارسنجی عددی ورودی‌ها ====================
+
+def is_finite_number(value) -> bool:
+    """True فقط برای عدد واقعی و متناهی (NaN/inf/رشته/bool رد می‌شوند)."""
+    if isinstance(value, bool) or value is None:
+        return False
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
+
+
+def parse_amount(text, *, min_value: float = 0.0,
+                 max_value: float = 1e12) -> float | None:
+    """parse مبلغ/قیمت تایپ‌شده توسط کاربر یا ادمین.
+
+    خروجی None یعنی نامعتبر: خالی، غیرعددی، NaN/inf، یا خارج از بازه‌ی
+    [min_value, max_value]. کاما و جداکننده‌ی فارسی حذف می‌شوند.
+    """
+    if text is None:
+        return None
+    raw = str(text).replace(",", "").replace("،", "").strip()
+    if not raw:
+        return None
+    try:
+        val = float(raw)
+    except ValueError:
+        return None
+    if not math.isfinite(val) or val < min_value or val > max_value:
+        return None
+    return val
+
+
+def parse_int_in_range(text, *, min_value: int, max_value: int) -> int | None:
+    """parse عدد صحیح داخل بازه؛ هر چیز دیگر None."""
+    if text is None:
+        return None
+    raw = str(text).replace(",", "").replace("،", "").strip()
+    if not raw.lstrip("+-").isdigit():
+        return None
+    val = int(raw)
+    return val if min_value <= val <= max_value else None
 
 
 def jalali_or_iso(d: dt.datetime | None) -> str:

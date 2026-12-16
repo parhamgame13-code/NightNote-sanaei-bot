@@ -14,6 +14,7 @@
 # رد می‌کند؛ چیزی را بی‌اجازه بازنویسی نمی‌کند.
 
 set -euo pipefail
+umask 077  # فایل‌های ساخته‌شده (به‌خصوص .env) فقط برای مالک خوانا باشند
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$PROJECT_DIR"
@@ -63,7 +64,9 @@ if [[ "$overwrite_env" =~ ^[Yy]$ ]]; then
 
   echo ""
   echo "── تنظیمات ضروری ──"
-  read -r -p "🤖 BOT_TOKEN (از @BotFather): " v_bot_token
+  # توکن با read -s خوانده می‌شود تا روی صفحه/لاگ ترمینال دیده نشود.
+  read -r -s -p "🤖 BOT_TOKEN (از @BotFather، هنگام تایپ دیده نمی‌شود): " v_bot_token
+  echo ""
   read -r -p "👤 ADMIN_IDS (آیدی عددی خودت؛ چند آیدی با کاما جدا کن): " v_admin_ids
 
   echo ""
@@ -78,15 +81,17 @@ if [[ "$overwrite_env" =~ ^[Yy]$ ]]; then
   read -r -p "👤 CARD_HOLDER (Enter برای رد کردن): " v_card_holder
 
   # جایگزینی مقادیر داخل .env (فقط خطوطی که کاربر واقعاً چیزی وارد کرده)
+  # مقدارها از راه متغیر محیطی به پرل می‌رسند تا کاراکترهای خاصشان
+  # (مثل } یا $) نه در دستور و نه در جایگزینی تفسیر نشوند و هیچ مقداری
+  # روی صفحه چاپ نشود.
   _set_env() {
     local key="$1" val="$2"
     if [ -n "$val" ]; then
-      # اگر کلید در فایل هست، جایگزین کن؛ وگرنه اضافه کن
       if grep -q "^${key}=" .env; then
-        # کاراکترهای خاص در sed می‌تونن مشکل بسازن؛ با پرل جایگزین می‌کنیم که امن‌تره
-        perl -i -pe "s{^${key}=.*}{${key}=${val}}" .env
+        SET_ENV_KEY="$key" SET_ENV_VAL="$val" \
+          perl -i -pe 's/^\Q$ENV{SET_ENV_KEY}\E=.*/$ENV{SET_ENV_KEY}=$ENV{SET_ENV_VAL}/' .env
       else
-        echo "${key}=${val}" >> .env
+        printf '%s=%s\n' "$key" "$val" >> .env
       fi
     fi
   }
@@ -96,11 +101,31 @@ if [[ "$overwrite_env" =~ ^[Yy]$ ]]; then
   _set_env "SUB_BRAND_NAME" "$v_brand_name"
   _set_env "CARD_NUMBER" "$v_card_number"
   _set_env "CARD_HOLDER" "$v_card_holder"
+  unset v_bot_token
 
   c_green "فایل .env ساخته شد. بقیه‌ی مقادیر اختیاری رو هر وقت خواستی با 'nano .env' ویرایش کن."
 else
   c_yellow "→ .env دست‌نخورده باقی ماند."
 fi
+
+# ── ENCRYPTION_KEY اجباری است (ربات بدون آن بالا نمی‌آید) ────────────────
+# اگر در .env نباشد یا خالی باشد، یک کلید Fernet تازه ساخته و بدون چاپ‌کردن
+# روی صفحه داخل .env نوشته می‌شود. کلید موجود هرگز بازنویسی نمی‌شود، چون
+# داده‌های رمزشده‌ی دیتابیس با همان کلید خوانده می‌شوند.
+if ! grep -q '^ENCRYPTION_KEY=.\+' .env; then
+  echo "→ ساخت ENCRYPTION_KEY (کلید رمزنگاری پسورد/توکن پنل‌ها)..."
+  v_encryption_key="$(venv/bin/python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
+  if grep -q '^ENCRYPTION_KEY=' .env; then
+    SET_ENV_KEY="ENCRYPTION_KEY" SET_ENV_VAL="$v_encryption_key" \
+      perl -i -pe 's/^\Q$ENV{SET_ENV_KEY}\E=.*/$ENV{SET_ENV_KEY}=$ENV{SET_ENV_VAL}/' .env
+  else
+    printf '%s=%s\n' "ENCRYPTION_KEY" "$v_encryption_key" >> .env
+  fi
+  unset v_encryption_key
+  c_green "ENCRYPTION_KEY ساخته و در .env ذخیره شد (روی صفحه چاپ نشد)."
+  c_yellow "⚠️ از .env یک بکاپ امن نگه دار؛ بدون این کلید، پسورد/توکن پنل‌های ذخیره‌شده قابل بازیابی نیستند."
+fi
+chmod 600 .env
 
 # ── ۴) تست اجرای ربات (کوتاه، فقط برای دیدن خطای احتمالی) ─────────────
 echo ""

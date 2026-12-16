@@ -27,7 +27,8 @@ router = Router()
 
 
 @router.callback_query(F.data == "menu:tutorial")
-async def tutorial(update):
+async def tutorial(update, state: FSMContext):
+    await state.clear()  # پیمایش به آموزش، عملیات نیمه‌کاره را لغو می‌کند
     lang = repo.get_lang(update.from_user.id)
     kb = back_to_menu_kb(lang)
     if isinstance(update, CallbackQuery):
@@ -78,6 +79,8 @@ async def support_message(message: Message, state: FSMContext):
             reply_markup=_support_cancel_kb(lang),
         )
         return
+    # کاربر ممکن است از کیبورد قدیمی آمده و هنوز در DB نباشد.
+    repo.get_or_create_user_minimal(message.from_user.id)
     with get_session() as s:
         u = s.query(User).filter_by(tg_id=message.from_user.id).first()
         ticket = (s.query(Ticket)

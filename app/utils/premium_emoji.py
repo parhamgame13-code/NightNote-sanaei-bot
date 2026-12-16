@@ -66,15 +66,35 @@ def set_premium_active(active: bool) -> None:
     set_setting(_ACTIVE_KEY, "1" if active else "0")
 
 
+def valid_emoji_id(emoji_id) -> bool:
+    """custom_emoji_id تلگرام یک عدد صحیح مثبت است (رشته‌ی رقمی).
+    هر مقدار دیگری (متن، HTML، عدد منفی/اعشاری) رد می‌شود تا داخل تگ
+    <tg-emoji emoji-id="..."> تزریق نشود."""
+    return (isinstance(emoji_id, str) and emoji_id.isdigit()
+            and 1 <= len(emoji_id) <= 25 and int(emoji_id) > 0)
+
+
+def valid_emoji_char(char) -> bool:
+    """کاراکتر ثبت‌شده باید یک ایموجی کوتاه باشد، نه حرف/عدد معمولی —
+    وگرنه جایگزینی خودکار، متن‌های عادی را خراب می‌کند."""
+    if not isinstance(char, str) or not char or len(char) > 10:
+        return False
+    return not char.isascii()
+
+
 def _load_map() -> dict[str, str]:
     raw = get_setting(_MAP_KEY, "")
     if not raw:
         return {}
     try:
         data = json.loads(raw)
-        return data if isinstance(data, dict) else {}
     except Exception:
         return {}
+    if not isinstance(data, dict):
+        return {}
+    # ورودی‌های خراب/دستکاری‌شده در DB هرگز به متن پیام نمی‌رسند.
+    return {ch: eid for ch, eid in data.items()
+            if valid_emoji_char(ch) and valid_emoji_id(eid)}
 
 
 def _save_map(m: dict[str, str]) -> None:
@@ -87,7 +107,13 @@ def get_registered_emojis() -> dict[str, str]:
 
 
 def register_emoji(char: str, emoji_id: str) -> None:
-    """ثبت/به‌روزرسانی یک ایموجی — از پنل ادمین صدا زده می‌شود."""
+    """ثبت/به‌روزرسانی یک ایموجی — از پنل ادمین صدا زده می‌شود.
+    ورودی نامعتبر ValueError می‌دهد و چیزی ذخیره نمی‌شود."""
+    emoji_id = str(emoji_id or "").strip()
+    if not valid_emoji_char(char):
+        raise ValueError("کاراکتر ایموجی نامعتبر است")
+    if not valid_emoji_id(emoji_id):
+        raise ValueError("custom_emoji_id نامعتبر است (باید عدد باشد)")
     m = _load_map()
     m[char] = emoji_id
     _save_map(m)
@@ -99,22 +125,49 @@ def unregister_emoji(char: str) -> None:
     _save_map(m)
 
 
+# بخش‌هایی از متن HTML که نباید داخلشان جایگزینی انجام شود: تگ‌های موجود
+# (شامل attributeها)، تگ <tg-emoji> قبلی (جلوگیری از تگ تودرتو) و بلوک‌های
+# <code>/<pre> (کانفیگ و لینک باید دقیقاً همان‌طور که هستند بمانند).
+_PROTECTED_RE = re.compile(
+    r"<tg-emoji\b[^>]*>.*?</tg-emoji>"
+    r"|<code\b[^>]*>.*?</code>"
+    r"|<pre\b[^>]*>.*?</pre>"
+    r"|<[^>]+>",
+    re.DOTALL | re.IGNORECASE,
+)
+
+
+def _replace_in_plain(segment: str, items: list[tuple[str, str]]) -> str:
+    for ch, emoji_id in items:
+        if ch in segment:
+            segment = segment.replace(
+                ch, f'<tg-emoji emoji-id="{emoji_id}">{ch}</tg-emoji>')
+    return segment
+
+
 def render_message_emoji(text: str) -> str:
     """جایگزینی خودکار هر ایموجیِ ثبت‌شده‌ی داخل متن با تگ <tg-emoji> پریمیومش.
 
     اگر سوییچ خاموش باشد یا چیزی ثبت نشده باشد، متن بدون تغییر برمی‌گردد
-    (همان ایموجی یونیکدِ اصلی، بدون تگ). داخل app.utils.i18n.t() صدا زده
-    می‌شود تا خودکار روی همه‌ی متن‌های قابل‌ویرایش ربات اعمال شود.
+    (همان ایموجی یونیکدِ اصلی، بدون تگ). جایگزینی فقط روی متن ساده انجام
+    می‌شود: داخل تگ‌های HTML و attributeهایشان، داخل <code>/<pre> و داخل
+    <tg-emoji> موجود دست نمی‌خورد تا پیام خراب یا تگ تودرتو ساخته نشود.
+    ایموجی‌های بلندتر اول جایگزین می‌شوند (مثلاً ❤️ قبل از ❤).
     """
     if not text or not is_premium_active():
         return text
     m = _load_map()
     if not m:
         return text
-    for ch, emoji_id in m.items():
-        if ch and emoji_id and ch in text:
-            text = text.replace(ch, f'<tg-emoji emoji-id="{emoji_id}">{ch}</tg-emoji>')
-    return text
+    items = sorted(m.items(), key=lambda kv: len(kv[0]), reverse=True)
+    out: list[str] = []
+    pos = 0
+    for match in _PROTECTED_RE.finditer(text):
+        out.append(_replace_in_plain(text[pos:match.start()], items))
+        out.append(match.group(0))
+        pos = match.end()
+    out.append(_replace_in_plain(text[pos:], items))
+    return "".join(out)
 
 
 def render_button_emoji(text: str) -> tuple[str, str | None]:
@@ -133,7 +186,8 @@ def render_button_emoji(text: str) -> tuple[str, str | None]:
     m = _load_map()
     if not m:
         return text, None
-    for ch, emoji_id in m.items():
+    for ch, emoji_id in sorted(m.items(), key=lambda kv: len(kv[0]),
+                               reverse=True):
         if ch and emoji_id and ch in text:
             cleaned = text.replace(ch, "", 1)
             cleaned = re.sub(r"^\s+", "", cleaned)
