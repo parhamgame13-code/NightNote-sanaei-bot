@@ -8,8 +8,7 @@
 """تجمیع و ثبت همه روترها"""
 from aiogram import Dispatcher
 
-from app.handlers import (admin, buy, misc, payments, referral, services,
-                          start, wallet)
+from app.handlers import admin, buy, misc, payments, referral, services, start, wallet
 
 
 def register_all(dp: Dispatcher) -> None:

@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import math
-from typing import Optional
 
 from app.database.db import get_session, get_setting
 from app.database.models import Transaction, User
@@ -255,7 +254,7 @@ def referral_signup_bonus() -> float:
     return value if math.isfinite(value) and value > 0 else 0.0
 
 
-def pay_referral_signup_bonus(new_user_tg_id: int) -> Optional[int]:
+def pay_referral_signup_bonus(new_user_tg_id: int) -> int | None:
     """واریز خودکار پاداش ثابت به معرّف هنگام ثبت‌نام یک زیرمجموعه جدید.
 
     این پاداش مستقل از کمیسیون درصدی خرید است و فقط یک‌بار، هنگام ثبت‌نام
@@ -290,7 +289,7 @@ def pay_referral_signup_bonus(new_user_tg_id: int) -> Optional[int]:
         return ref.tg_id
 
 
-def pay_referral_commission(buyer_tg_id: int, purchase_amount: float) -> Optional[int]:
+def pay_referral_commission(buyer_tg_id: int, purchase_amount: float) -> int | None:
     """پرداخت کمیسیون به معرّف هنگام خرید زیرمجموعه"""
     pct = referral_percent()
     if pct <= 0 or not is_valid_positive_amount(purchase_amount):
@@ -315,7 +314,7 @@ def pay_referral_commission(buyer_tg_id: int, purchase_amount: float) -> Optiona
         return ref.tg_id
 
 
-def approve_transaction(tx_id: int) -> Optional[dict]:
+def approve_transaction(tx_id: int) -> dict | None:
     """تایید فیش دستی و اعمال موجودی.
 
     ابتدا وضعیت تراکنش با یک UPDATE شرطی اتمیک (WHERE status='pending') به
@@ -347,7 +346,7 @@ def approve_transaction(tx_id: int) -> Optional[dict]:
         return {"tg_id": u.tg_id, "amount": tx.amount}
 
 
-def reject_transaction(tx_id: int) -> Optional[dict]:
+def reject_transaction(tx_id: int) -> dict | None:
     with get_session() as s:
         tx = s.query(Transaction).filter_by(id=tx_id).first()
         if not tx or tx.status != "pending":

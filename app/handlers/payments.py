@@ -32,22 +32,24 @@ from __future__ import annotations
 import hashlib
 import math
 import time
-from typing import Optional
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
-from aiogram.types import (CallbackQuery, InlineKeyboardButton,
-                           InlineKeyboardMarkup, LabeledPrice, Message,
-                           PreCheckoutQuery)
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardMarkup,
+    LabeledPrice,
+    Message,
+    PreCheckoutQuery,
+)
 from sqlalchemy import func, update
 from sqlalchemy.exc import IntegrityError
-
-from app.keyboards.styled import DANGER, PRIMARY, SUCCESS, ikb
 
 from app.config import settings
 from app.database.db import get_session
 from app.database.models import Transaction, User
 from app.handlers.states import ChargeStates
+from app.keyboards.styled import DANGER, PRIMARY, SUCCESS, ikb
 from app.services import pricing, repo, ton, wallet
 from app.services.settings_store import get_biz
 from app.utils.helpers import code_html, esc, format_toman, log_action
@@ -297,7 +299,7 @@ async def receive_receipt(message: Message, state: FSMContext):
         except ValueError:
             pass
 
-    async def _deliver(chat_id: int) -> Optional[str]:
+    async def _deliver(chat_id: int) -> str | None:
         """یک نسخه از اعلان فیش را به chat_id می‌فرستد. در صورت خطا، متن خطا را
         برمی‌گرداند (وگرنه None)."""
         try:
@@ -335,7 +337,7 @@ async def receive_receipt(message: Message, state: FSMContext):
 
 # ─────────────────── تأیید / رد فیش توسط مدیر ───────────────────
 
-def _receipt_decision(tx_id: int, approve: bool) -> tuple[Optional[dict], str]:
+def _receipt_decision(tx_id: int, approve: bool) -> tuple[dict | None, str]:
     """تصمیم روی فیش: فقط تراکنش فیشیِ (card/crypto) در انتظار و دارای فیش.
     خروجی: (نتیجه‌ی wallet یا None، دلیل رد). ضد دوباره‌شارژ داخل
     wallet.approve_transaction با UPDATE شرطی اتمیک حفظ شده است."""

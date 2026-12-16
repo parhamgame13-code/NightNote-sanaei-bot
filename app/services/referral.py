@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import List, Optional, Tuple
 
 from app.database.db import get_session, get_setting
 from app.database.models import User
@@ -131,7 +130,7 @@ def grant_welcome_gb(tg_id: int) -> int:
 
 
 # ============ ۲) پاداش هر رفرال (با تأیید عضویت کانال) ============
-async def grant_referral_signup_gb(bot, new_user_tg_id: int) -> Optional[Tuple[int, int]]:
+async def grant_referral_signup_gb(bot, new_user_tg_id: int) -> tuple[int, int] | None:
     """وقتی عضویت یک زیرمجموعه‌ی جدید در کانال تأیید شد، ۲ گیگ به معرّفش بده (یک‌بار).
 
     خروجی: (referrer_tg_id, gb) اگر پاداش داده شد، وگرنه None.
@@ -179,7 +178,7 @@ def record_purchase_total(tg_id: int, amount: float) -> None:
 
 
 async def evaluate_milestone_after_purchase(bot, buyer_tg_id: int,
-                                            purchase_amount: float) -> List[dict]:
+                                            purchase_amount: float) -> list[dict]:
     """پس از هر خرید موفق فراخوانی شود.
 
     ۱) مجموع خرید خریدار را به‌روز می‌کند.
@@ -213,7 +212,7 @@ async def evaluate_milestone_after_purchase(bot, buyer_tg_id: int,
     return await _issue_due_milestone_rewards(bot, referrer_tg)
 
 
-async def _issue_due_milestone_rewards(bot, referrer_tg: int) -> List[dict]:
+async def _issue_due_milestone_rewards(bot, referrer_tg: int) -> list[dict]:
     """صدور پاداش‌های پلکانیِ سررسیدشده برای یک معرّف: به‌ازای هر milestone_size()
     زیرمجموعه‌ی واجد شرط، یک سرویس واقعی «نامحدود» به مدت milestone_days() روز
     روی پنل ساخته می‌شود (نه گیگ رایگان).
@@ -223,10 +222,11 @@ async def _issue_due_milestone_rewards(bot, referrer_tg: int) -> List[dict]:
     """
     size = milestone_size()
     days = milestone_days()
-    granted: List[dict] = []
+    granted: list[dict] = []
     # ایمپورت تأخیری برای جلوگیری از هرگونه وابستگی حلقوی احتمالی
-    from app.services.provisioning import create_reward_service
     from sqlalchemy import func, update
+
+    from app.services.provisioning import create_reward_service
 
     while True:
         with get_session() as s:

@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Optional
 
 import aiohttp
 
@@ -47,7 +46,7 @@ def _positive_or_default(value, default: float) -> float:
     return value if math.isfinite(value) and value > 0 else default
 
 
-def _valid_amount(amount) -> Optional[float]:
+def _valid_amount(amount) -> float | None:
     """مبلغ مثبت و متناهی، وگرنه None."""
     try:
         amount = float(amount)

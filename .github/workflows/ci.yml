@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    env:
+      BOT_TOKEN: "123456:ci-dummy-token"
+      ADMIN_IDS: "1"
+      DATABASE_URL: "sqlite:///./data/ci.db"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest ruff pip-audit pyyaml
+      - name: Generate throwaway ENCRYPTION_KEY
+        run: echo "ENCRYPTION_KEY=$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')" >> "$GITHUB_ENV"
+      - name: Compile
+        run: python -m compileall -q bot.py app tests
+      - name: Ruff
+        run: ruff check bot.py app tests
+      - name: Tests
+        run: python -m pytest tests/ -q
+      - name: Dependency audit
+        run: pip-audit -r requirements.txt

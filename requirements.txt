@@ -1,12 +1,11 @@
-# aiogram >= 3.25.0 برای پشتیبانی از فیلد style دکمه‌ها (Bot API 9.4، فوریه ۲۰۲۶)
-cryptography==43.0.1
-aiogram==3.29.0
-SQLAlchemy==2.0.35
-APScheduler==3.10.4
-aiohttp==3.10.5
-python-dotenv==1.0.1
-pydantic==2.9.2
-pydantic-settings==2.5.2
-PyMySQL==1.1.1
-qrcode[pil]==7.4.2
-jdatetime==5.0.0
+# aiogram 3.34 = پشتیبانی کامل Telegram Bot API 10.5 (شامل فیکس‌های امنیتی 3.33)
+# نسخه‌ها در 2026-12-16 از PyPI بررسی و پین شده‌اند؛ Python >= 3.11
+aiogram==3.34.0
+aiohttp==3.14.5
+cryptography==51.0.1
+SQLAlchemy==2.1.10
+APScheduler==3.11.3
+python-dotenv==1.2.4
+PyMySQL==1.2.4
+qrcode[pil]==8.3
+jdatetime==6.1.1

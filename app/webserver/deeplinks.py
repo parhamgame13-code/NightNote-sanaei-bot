@@ -14,17 +14,16 @@ deep-link مخصوص همان اپ تبدیل می‌کند. اگر sub_url خا
 from __future__ import annotations
 
 import base64
-from typing import Dict
 from urllib.parse import quote
 
 
-def build_import_links(sub_url: str, name: str) -> Dict[str, str]:
+def build_import_links(sub_url: str, name: str) -> dict[str, str]:
     """دیکشنری {app_key: deep_link_url} برای همه‌ی اپ‌های پشتیبانی‌شده."""
     if not sub_url:
         return {}
     enc_url = quote(sub_url, safe="")
     enc_name = quote(name or "NightNote", safe="")
-    links: Dict[str, str] = {
+    links: dict[str, str] = {
         "v2rayng": f"v2rayng://install-sub?url={enc_url}",
         "hiddify": f"hiddify://import/{enc_url}",
         "clash": f"clash://install-config?url={enc_url}&name={enc_name}",

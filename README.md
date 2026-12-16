@@ -1,7 +1,7 @@
 # 🤖 NightNote VPN Bot — ربات فروش VPN (سنایی / 3x-ui)
 
-ربات تلگرام فارسی/انگلیسی برای فروش، تحویل و مدیریت سرویس‌های VPN با اتصال مستقیم به پنل **3x-ui (v3.4.2)**.
-نوشته‌شده با **aiogram 3.29** و **SQLAlchemy**، اجرا با Polling (بدون نیاز به Webhook یا IP ثابت).
+ربات تلگرام فارسی/انگلیسی برای فروش، تحویل و مدیریت سرویس‌های VPN با اتصال مستقیم به پنل **3x-ui (v3.12.0)**.
+نوشته‌شده با **aiogram 3.34 (Telegram Bot API 10.5)** و **SQLAlchemy**، اجرا با Polling (بدون نیاز به Webhook یا IP ثابت).
 
 > 🔷 **ساخته‌شده توسط کانال تلگرام [@NightNote_official](https://t.me/NightNote_official)**
 > این پروژه متعلق به کانال بالاست. هرگونه کپی‌برداری، بازفروش یا بازنشر این کد (کامل یا بخشی از آن)
@@ -71,9 +71,12 @@ sanaei_bot/
 ├── requirements.txt
 ├── .env.example               # نمونه‌ی فایل تنظیمات
 ├── deploy/
-│   ├── Dockerfile
+│   ├── Dockerfile             # ایمیج غیرروت + healthcheck
 │   ├── docker-compose.yml
-│   └── sanaei-bot.service     # سرویس systemd
+│   ├── nginx-sub.conf         # نمونه‌ی Nginx برای دامنه‌ی ساب
+│   └── sanaei-bot.service     # سرویس systemd (سخت‌سازی‌شده)
+├── tests/                     # تست‌های pytest (پول/پنل/پرداخت/ساب)
+├── .github/workflows/ci.yml   # CI: compile + ruff + pytest + pip-audit
 └── app/
     ├── config.py              # بارگذاری env vars
     ├── scheduler.py           # زمان‌بند (بکاپ، تمدید، اعلان‌ها)
@@ -104,8 +107,10 @@ sanaei_bot/
     │   ├── settings_store.py  # تنظیمات قابل ویرایش از پنل
     │   └── backup_restore.py  # بکاپ و بازیابی
     ├── panel/
-    │   └── xui.py             # کلاینت HTTP برای 3x-ui API
-    ├── middlewares/            # throttle، bot_active، force_join
+    │   ├── xui.py             # کلاینت HTTP برای 3x-ui API (مدرن clients)
+    │   └── sub_formats.py     # تبدیل ساب به Clash/sing-box + تشخیص UA
+    ├── webserver/             # ساب هوشمند (لینک اشتراک + صفحه‌ی وب)
+    ├── middlewares/            # ban/maintenance/force-join/throttle/premium-emoji
     ├── locales/               # متن‌های fa/en
     └── utils/
         ├── helpers.py
@@ -114,12 +119,22 @@ sanaei_bot/
 
 ---
 
+## 🔐 نکات امنیتی مهم
+
+- **`ENCRYPTION_KEY` اجباری است** و ربات بدون آن بالا نمی‌آید (fail-closed). `setup.sh` آن را خودکار می‌سازد؛ بعد از ساخت هرگز عوضش نکنید وگرنه پسورد/توکن پنل‌های ذخیره‌شده رمزگشایی نمی‌شوند.
+- این سورس متعلق به NightNote است و ریپوی آن باید **خصوصی** بماند؛ `.env` و دیتابیس و بکاپ‌ها با `.gitignore`/`.dockerignore` هرگز کامیت یا داخل ایمیج نمی‌روند.
+- نقش «پشتیبان» فقط تیکت و مشاهده است؛ بکاپ دیتابیس، پیام همگانی، بن، شارژ کیف‌پول و ویرایش متن/نرخ فقط مالک/مدیر.
+- سرویس منقضی/تمام‌حجم فوراً غیرفعال می‌شود ولی تا **۷ روز** از پنل حذف نمی‌شود تا تمدید ممکن باشد؛ لینک ساب سرویس غیرفعال هیچ کانفیگی برنمی‌گرداند.
+- تأیید گواهی TLS پنل‌ها به‌صورت پیش‌فرض روشن است؛ فقط برای پنل self-signed آگاهانه خاموشش کنید.
+
+---
+
 ## 📋 پیش‌نیازها
 
 | نرم‌افزار | نسخه‌ی پیشنهادی |
 |---|---|
 | Python | 3.11+ |
-| پنل 3x-ui | v3.4.2 (React UI) |
+| پنل 3x-ui | v3.12.0 |
 | دیتابیس | SQLite (پیش‌فرض) یا MySQL 8 |
 
 ---

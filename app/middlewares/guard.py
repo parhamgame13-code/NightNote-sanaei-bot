@@ -22,7 +22,8 @@ from __future__ import annotations
 import logging
 import re
 import time
-from typing import Any, Awaitable, Callable, Dict
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 from aiogram import BaseMiddleware
 from aiogram.types import CallbackQuery, Message, TelegramObject
@@ -36,9 +37,9 @@ log = logging.getLogger("guard")
 class BanMiddleware(BaseMiddleware):
     async def __call__(
         self,
-        handler: Callable[[TelegramObject, Dict[str, Any]], Awaitable[Any]],
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
         event: TelegramObject,
-        data: Dict[str, Any],
+        data: dict[str, Any],
     ) -> Any:
         user = data.get("event_from_user")
         if user and not repo.is_owner(user.id) and repo.is_banned(user.id):
@@ -53,9 +54,9 @@ class MaintenanceMiddleware(BaseMiddleware):
 
     async def __call__(
         self,
-        handler: Callable[[TelegramObject, Dict[str, Any]], Awaitable[Any]],
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
         event: TelegramObject,
-        data: Dict[str, Any],
+        data: dict[str, Any],
     ) -> Any:
         user = data.get("event_from_user")
         if user and not repo.is_owner(user.id):
@@ -84,13 +85,13 @@ class ThrottleMiddleware(BaseMiddleware):
     def __init__(self, rate: float | None = None) -> None:
         super().__init__()
         self.rate = rate if rate is not None else settings.THROTTLE_RATE
-        self._last: Dict[int, float] = {}
+        self._last: dict[int, float] = {}
 
     async def __call__(
         self,
-        handler: Callable[[TelegramObject, Dict[str, Any]], Awaitable[Any]],
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
         event: TelegramObject,
-        data: Dict[str, Any],
+        data: dict[str, Any],
     ) -> Any:
         if self.rate <= 0:
             return await handler(event, data)
@@ -179,8 +180,8 @@ class ForceJoinMiddleware(BaseMiddleware):
 
     def __init__(self) -> None:
         super().__init__()
-        self._joined_cache: Dict[tuple[int, tuple[str, ...]], float] = {}
-        self._last_notice: Dict[int, float] = {}
+        self._joined_cache: dict[tuple[int, tuple[str, ...]], float] = {}
+        self._last_notice: dict[int, float] = {}
 
     @staticmethod
     def _is_exempt(event: TelegramObject) -> bool:
@@ -197,9 +198,9 @@ class ForceJoinMiddleware(BaseMiddleware):
 
     async def __call__(
         self,
-        handler: Callable[[TelegramObject, Dict[str, Any]], Awaitable[Any]],
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
         event: TelegramObject,
-        data: Dict[str, Any],
+        data: dict[str, Any],
     ) -> Any:
         user = data.get("event_from_user")
         if not user or self._is_exempt(event):

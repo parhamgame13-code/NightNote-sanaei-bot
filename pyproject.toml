@@ -1,0 +1,20 @@
+# فقط پیکربندی ابزارها (ruff/pytest) — بسته‌بندی این پروژه با requirements.txt است.
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+extend-exclude = ["data", "venv", ".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = [
+    "E501",  # خط‌های فارسی بلند در متن‌ها/کامنت‌ها
+    "B008",  # الگوی aiogram/FastAPI-style در هندلرها
+    "B904",  # raise داخل except در کد قدیمی؛ تدریجی اصلاح می‌شود
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011", "E402"]
+"app/handlers/admin.py" = ["F841"]  # متغیرهای میانی پنل ادمین؛ تدریجی پاک‌سازی می‌شود
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Batch 1 — user-exploitable money holes (discount wildcard, 0-toman upgrade,
 fractional free GB, Stars/TON ceil, negative/NaN guards, referral atomicity).
 

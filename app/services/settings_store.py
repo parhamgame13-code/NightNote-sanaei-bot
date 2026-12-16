@@ -8,8 +8,6 @@
 """تنظیمات کسب‌وکار قابل‌ویرایش از پنل مدیریت."""
 from __future__ import annotations
 
-from typing import List
-
 from app.config import settings
 from app.database.db import get_setting, set_setting
 
@@ -70,7 +68,7 @@ def set_biz(key: str, value: str) -> None:
     set_setting(key, (value or "").strip())
 
 
-def get_force_channels() -> List[str]:
+def get_force_channels() -> list[str]:
     raw = get_biz("force_channels")
     out = []
     for part in raw.replace(" ", "").split(","):

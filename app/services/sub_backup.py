@@ -27,7 +27,6 @@ import ipaddress
 import logging
 import re
 import socket
-from typing import List, Optional
 from urllib.parse import urljoin, urlparse
 
 import aiohttp
@@ -62,7 +61,7 @@ def _looks_like_configs(text: str) -> bool:
     return any(t.startswith(p) for p in _KNOWN_PREFIXES)
 
 
-def parse_config_lines(text: str) -> List[str]:
+def parse_config_lines(text: str) -> list[str]:
     """متن (چه خامِ کانفیگ‌ها، چه یک بلاک base64 مثل خروجی ساب پنل‌ها) را به
     لیست خط‌به‌خط کانفیگ تبدیل می‌کند. اگر خودِ متن base64 بود، دیکد می‌شود."""
     stripped = (text or "").strip()[:_MAX_FETCH_BYTES]
@@ -81,8 +80,8 @@ def parse_config_lines(text: str) -> List[str]:
             if _SCHEME_RE.match(ln) and len(ln) <= _MAX_LINE_LEN][:_MAX_CONFIGS]
 
 
-def parse_ids_csv(raw: str) -> List[int]:
-    ids: List[int] = []
+def parse_ids_csv(raw: str) -> list[int]:
+    ids: list[int] = []
     for part in (raw or "").split(","):
         part = part.strip()
         if part.isdigit():
@@ -104,7 +103,7 @@ def _is_public_ip(ip_str: str) -> bool:
         or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
 
 
-def validate_backup_url(url: str) -> Optional[str]:
+def validate_backup_url(url: str) -> str | None:
     """بررسی ایستای URL قبل از هر واکشی. None یعنی مجاز؛ وگرنه دلیل رد.
     (بررسی IP نهایی در resolver انجام می‌شود.)"""
     try:
@@ -193,7 +192,7 @@ async def _fetch_url_text(url: str) -> str:
     return ""
 
 
-async def fetch_backup_raw_configs(backup: SubBackup) -> List[str]:
+async def fetch_backup_raw_configs(backup: SubBackup) -> list[str]:
     """کانفیگ‌های خامِ یک بک‌آپ را برمی‌گرداند (بدون نام‌گذاری هنوز)."""
     if backup.source_type == "raw":
         return parse_config_lines(backup.raw_configs or "")
@@ -208,7 +207,7 @@ async def fetch_backup_raw_configs(backup: SubBackup) -> List[str]:
         return []
 
 
-def label_backup_configs(configs: List[str], backup: SubBackup) -> List[str]:
+def label_backup_configs(configs: list[str], backup: SubBackup) -> list[str]:
     """اسم نمایشی هر کانفیگ این بک‌آپ را ست می‌کند: اگر ادمین موقع ساخت اسم
     داده (مثلاً «بک‌آپ آلمان ۱»)، همان استفاده می‌شود؛ وگرنه پیش‌فرض
     «بک‌آپ #<id>». اگر بک‌آپ چند کانفیگ داشته باشد، اندیس (#1، #2، ...) هم
@@ -222,7 +221,7 @@ def label_backup_configs(configs: List[str], backup: SubBackup) -> List[str]:
     return out
 
 
-async def get_backup_configs_for_ids(backup_ids: List[int]) -> List[str]:
+async def get_backup_configs_for_ids(backup_ids: list[int]) -> list[str]:
     """برای یک لیست آیدیِ بک‌آپ (که روی یک سرویس مشخص فعال شده)، همه‌ی
     کانفیگ‌های نام‌گذاری‌شده‌ی همه‌ی آن‌ها را برمی‌گرداند. خطای هر بک‌آپ
     جدا مدیریت می‌شود تا یک منبع خراب، بقیه را از کار نیندازد."""
@@ -233,7 +232,7 @@ async def get_backup_configs_for_ids(backup_ids: List[int]) -> List[str]:
                    .filter(SubBackup.id.in_(backup_ids), SubBackup.is_active.is_(True))
                    .all())
         s.expunge_all()
-    all_configs: List[str] = []
+    all_configs: list[str] = []
     for b in backups:
         try:
             raw = await fetch_backup_raw_configs(b)

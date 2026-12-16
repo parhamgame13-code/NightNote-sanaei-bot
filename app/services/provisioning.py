@@ -14,12 +14,11 @@ import re
 import secrets
 import time
 from contextlib import asynccontextmanager
-from typing import Optional
 
 from app.config import settings
 from app.database.db import get_session
 from app.database.models import Panel, Plan, PlanPanel, Service, TrafficSnapshot, User
-from app.panel.xui import XUIError, make_client_from_panel, build_client_configs
+from app.panel.xui import XUIError, build_client_configs, make_client_from_panel
 
 # مهلت بعد از انقضا/اتمام حجم: سرویس اول غیرفعال می‌شود و فقط بعد از این
 # مدت از پنل حذف می‌شود تا کاربر فرصت تمدید داشته باشد (حذف فوری ممنوع).
@@ -45,33 +44,33 @@ def recently_auto_renewed(service_id: int) -> bool:
     return bool(ts and time.monotonic() - ts < AUTO_RENEW_DEDUPE_SECONDS)
 
 
-def _aware(value: Optional[dt.datetime]) -> Optional[dt.datetime]:
+def _aware(value: dt.datetime | None) -> dt.datetime | None:
     if value is not None and value.tzinfo is None:
-        return value.replace(tzinfo=dt.timezone.utc)
+        return value.replace(tzinfo=dt.UTC)
     return value
 
 
-def compute_renew_expiry(old_expire: Optional[dt.datetime], days: int,
-                         now: Optional[dt.datetime] = None) -> Optional[dt.datetime]:
+def compute_renew_expiry(old_expire: dt.datetime | None, days: int,
+                         now: dt.datetime | None = None) -> dt.datetime | None:
     """انقضای تمدید: max(now, انقضای قبلی) + days — روزهای باقی‌مانده‌ی
     پرداخت‌شده نمی‌سوزد (تمدید زودهنگام خودکار هم). days<=0 یعنی نامحدود."""
     if not days or days <= 0:
         return None
-    now = now or dt.datetime.now(dt.timezone.utc)
+    now = now or dt.datetime.now(dt.UTC)
     base = max(now, _aware(old_expire) or now)
     return base + dt.timedelta(days=days)
 
 
-def should_delete_expired(expire_at: Optional[dt.datetime],
-                          now: Optional[dt.datetime] = None,
+def should_delete_expired(expire_at: dt.datetime | None,
+                          now: dt.datetime | None = None,
                           grace_days: int = GRACE_DAYS,
-                          expired_at: Optional[dt.datetime] = None) -> bool:
+                          expired_at: dt.datetime | None = None) -> bool:
     """حذف نهایی از پنل فقط وقتی مهلت GRACE_DAYS بعد از انقضا گذشته باشد.
 
     مبنا زودترِ expire_at و expired_at است: اتمام حجم با expire_at آینده
     هم ۷ روز بعد از لحظه‌ی اتمام (expired_at) حذف می‌شود؛ ردیف‌های قدیمی
     بدون expired_at با همان expire_at سنجیده می‌شوند."""
-    now = now or dt.datetime.now(dt.timezone.utc)
+    now = now or dt.datetime.now(dt.UTC)
     cutoff = now - dt.timedelta(days=grace_days)
     for candidate in (expire_at, expired_at):
         exp = _aware(candidate)
@@ -117,7 +116,7 @@ def _panel_limit_ip(panel: Panel) -> int:
     return int(getattr(panel, "limit_ip", 0) or 0)
 
 
-def _sub_id_from_link(sub_link: str) -> Optional[str]:
+def _sub_id_from_link(sub_link: str) -> str | None:
     tail = (sub_link or "").rstrip("/").rsplit("/", 1)[-1].strip()
     return tail or None
 
@@ -182,7 +181,7 @@ async def import_orphan_client(panel_id: int, client_info: dict, tg_id: int) -> 
     expire_at = None
     if client_info.get("expiry_ms"):
         expire_at = dt.datetime.fromtimestamp(
-            client_info["expiry_ms"] / 1000, tz=dt.timezone.utc)
+            client_info["expiry_ms"] / 1000, tz=dt.UTC)
     total_gb = 0
     if client_info.get("total_gb_bytes"):
         total_gb = round(client_info["total_gb_bytes"] / (1024 ** 3))
@@ -244,11 +243,11 @@ async def _get_client_configs(panel: Panel, sub_link: str, display_name: str = "
     return configs, text
 
 
-def select_best_panel(plan_id: int) -> Optional[Panel]:
+def select_best_panel(plan_id: int) -> Panel | None:
     """انتخاب هوشمند سرور: کم‌بارترین پنل فعالِ متصل به پلن."""
     with get_session() as s:
         links = s.query(PlanPanel).filter_by(plan_id=plan_id).all()
-        panel_ids = [l.panel_id for l in links]
+        panel_ids = [ln.panel_id for ln in links]
         q = s.query(Panel).filter(Panel.is_active.is_(True))
         if panel_ids:
             q = q.filter(Panel.id.in_(panel_ids))
@@ -305,7 +304,7 @@ async def create_service(tg_id: int, plan_id: int, custom_name: str = "") -> dic
 
     expire_at = None
     if plan_days > 0:
-        expire_at = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=plan_days)
+        expire_at = dt.datetime.now(dt.UTC) + dt.timedelta(days=plan_days)
 
     display_name = sanitize_custom_name(custom_name) or plan_title
     sub_token = _new_sub_token()
@@ -341,7 +340,7 @@ async def create_service(tg_id: int, plan_id: int, custom_name: str = "") -> dic
     }
 
 
-def _select_any_active_panel() -> Optional[Panel]:
+def _select_any_active_panel() -> Panel | None:
     """انتخاب کم‌بارترین پنل فعال (برای تست رایگان که به پلن خاصی وصل نیست)."""
     with get_session() as s:
         panels = s.query(Panel).filter(Panel.is_active.is_(True)).all()
@@ -412,7 +411,7 @@ async def create_free_trial(tg_id: int) -> dict:
         await client.close()
         raise
 
-    expire_at = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=ft_hours)
+    expire_at = dt.datetime.now(dt.UTC) + dt.timedelta(hours=ft_hours)
     sub_token = _new_sub_token()
     try:
         with get_session() as s:
@@ -490,7 +489,7 @@ async def create_reward_service(tg_id: int, gb: int = 60, days: int = 30,
 
     expire_at = None
     if days > 0:
-        expire_at = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=days)
+        expire_at = dt.datetime.now(dt.UTC) + dt.timedelta(days=days)
 
     sub_token = _new_sub_token()
     try:
@@ -555,7 +554,7 @@ async def create_volume_service(tg_id: int, panel_id: int, total_gb: int,
 
     expire_at = None
     if expire_days > 0:
-        expire_at = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=expire_days)
+        expire_at = dt.datetime.now(dt.UTC) + dt.timedelta(days=expire_days)
 
     display_name = sanitize_custom_name(custom_name) or f"vol{total_gb}gb"
     sub_token = _new_sub_token()
@@ -688,7 +687,7 @@ async def upgrade_service(service_id: int, new_plan_id: int) -> dict:
             panel_obj = panel
             s.expunge(panel_obj)
 
-        now = dt.datetime.now(dt.timezone.utc)
+        now = dt.datetime.now(dt.UTC)
         old = _aware(old_expire)
         if not days or days <= 0:
             new_expire = None
@@ -731,7 +730,7 @@ async def sync_service_status(service_id: int) -> str:
         if panel is not None:
             s.expunge(panel)
 
-    now = dt.datetime.now(dt.timezone.utc)
+    now = dt.datetime.now(dt.UTC)
     exp = _aware(expire_at)
     expired_by_time = bool(exp and exp < now)
 
@@ -760,7 +759,7 @@ async def sync_service_status(service_id: int) -> str:
     return "active"
 
 
-async def refresh_traffic(service_id: int) -> Optional[dict]:
+async def refresh_traffic(service_id: int) -> dict | None:
     """دریافت مصرف لحظه‌ای از پنل"""
     with get_session() as s:
         svc = s.query(Service).filter_by(id=service_id).first()
@@ -813,7 +812,7 @@ async def snapshot_traffic_all() -> None:
                 down=int(traffic.get("down") or 0),
             ))
 
-    cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=90)
+    cutoff = dt.datetime.now(dt.UTC) - dt.timedelta(days=90)
     with get_session() as s:
         s.query(TrafficSnapshot).filter(TrafficSnapshot.taken_at < cutoff).delete()
 
@@ -825,7 +824,7 @@ def get_traffic_history(service_id: int, days: int = 14) -> list[dict]:
     [{"date": "1405-05-02", "gb": 1.3}, ...] مرتب‌شده از قدیم به جدید.
     اگر داده‌ی کافی نباشد (سرویس تازه ساخته‌شده)، لیست کوتاه‌تر/خالی
     برمی‌گردد — خطا نمی‌دهد."""
-    cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days + 1)
+    cutoff = dt.datetime.now(dt.UTC) - dt.timedelta(days=days + 1)
     with get_session() as s:
         rows = (
             s.query(TrafficSnapshot)
@@ -845,7 +844,7 @@ def get_traffic_history(service_id: int, days: int = 14) -> list[dict]:
             last_of_day[key] = total_used  # آخرین مقدار همان روز باقی می‌ماند (rows مرتب صعودی است)
 
     history: list[dict] = []
-    prev_val: Optional[int] = None
+    prev_val: int | None = None
     for key in order:
         cur_val = last_of_day[key]
         if prev_val is None:
@@ -899,7 +898,7 @@ async def disable_or_delete_expired(delete: bool = False, trial_only: bool = Fal
       واقعاً از پنل حذف و `deleted` می‌کند؛ بقیه در مهلت می‌مانند تا تمدید
       ممکن باشد. اتمام حجم هم همین مسیر را می‌رود (حذف فوری ندارد).
     trial_only=True: فقط تست‌های رایگان (مهلت برای آن‌ها هم اعمال می‌شود)."""
-    now = dt.datetime.now(dt.timezone.utc)
+    now = dt.datetime.now(dt.UTC)
     count = 0
     source_status = "expired" if delete else "active"
     with get_session() as s:

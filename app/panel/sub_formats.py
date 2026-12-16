@@ -26,8 +26,8 @@ import base64
 import json
 import logging
 import re
-from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from typing import Any
+from urllib.parse import parse_qs, unquote
 
 log = logging.getLogger("sub_formats")
 
@@ -126,7 +126,7 @@ def _norm_network(raw: str) -> str:
     return n if n in _NETWORKS else "tcp"
 
 
-def _valid_port(v: Any, default: int = 443) -> Optional[int]:
+def _valid_port(v: Any, default: int = 443) -> int | None:
     try:
         p = int(v)
     except (TypeError, ValueError):
@@ -134,7 +134,7 @@ def _valid_port(v: Any, default: int = 443) -> Optional[int]:
     return p if 1 <= p <= 65535 else None
 
 
-def _split_host_port(authority_hostport: str, default_port: int = 443) -> Tuple[str, Optional[int]]:
+def _split_host_port(authority_hostport: str, default_port: int = 443) -> tuple[str, int | None]:
     """host[:port] یا [ipv6][:port] را جدا می‌کند."""
     hp = (authority_hostport or "").strip()
     if hp.startswith("["):
@@ -153,13 +153,13 @@ def _split_host_port(authority_hostport: str, default_port: int = 443) -> Tuple[
     return hp, default_port
 
 
-def _parse_query(link: str) -> Tuple[Dict[str, str], str]:
+def _parse_query(link: str) -> tuple[dict[str, str], str]:
     """(query dict, fragment name) — بدون تکیه بر urlparse برای authority."""
     frag = ""
     if "#" in link:
         link, frag = link.split("#", 1)
         frag = unquote(frag)
-    q: Dict[str, str] = {}
+    q: dict[str, str] = {}
     if "?" in link:
         qs = link.split("?", 1)[1]
         q = {k: v[0] for k, v in parse_qs(qs, keep_blank_values=True).items()}
@@ -176,7 +176,7 @@ def _authority(link: str) -> str:
     return rest
 
 
-def _common_fields(q: Dict[str, str], server: str) -> Dict[str, Any]:
+def _common_fields(q: dict[str, str], server: str) -> dict[str, Any]:
     security = (q.get("security") or "").strip().lower()
     alpn = [a.strip() for a in (q.get("alpn") or "").split(",") if a.strip()]
     return {
@@ -204,7 +204,7 @@ def _common_fields(q: Dict[str, str], server: str) -> Dict[str, Any]:
     }
 
 
-def _parse_vmess(link: str) -> Optional[Dict[str, Any]]:
+def _parse_vmess(link: str) -> dict[str, Any] | None:
     rest = link[len("vmess://"):]
     # فرم جدید AEAD: vmess://uuid@host:port?params#name
     if "@" in _authority(link):
@@ -246,7 +246,7 @@ def _parse_vmess(link: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-def _parse_ss(link: str) -> Optional[Dict[str, Any]]:
+def _parse_ss(link: str) -> dict[str, Any] | None:
     """پارس Shadowsocks در هر سه فرم رایج:
       1) SIP002:  ss://base64url(method:password)@host:port/?plugin=...#name
       2) Plain:   ss://method:password@host:port#name  (رمز percent-encoded)
@@ -256,7 +256,7 @@ def _parse_ss(link: str) -> Optional[Dict[str, Any]]:
         q, name = _parse_query(link)
         authority = _authority(link)
         method = password = server = ""
-        port: Optional[int] = None
+        port: int | None = None
 
         if "@" in authority:
             userinfo, _, hostport = authority.rpartition("@")
@@ -285,7 +285,7 @@ def _parse_ss(link: str) -> Optional[Dict[str, Any]]:
         method = (method or "").strip()
         if not server or not method or port is None:
             return None
-        result: Dict[str, Any] = {
+        result: dict[str, Any] = {
             "proto": "ss", "name": name or "ss", "server": server, "port": port,
             "method": method, "password": password,
             "network": "tcp", "path": "", "host": "", "sni": "",
@@ -299,7 +299,7 @@ def _parse_ss(link: str) -> Optional[Dict[str, Any]]:
         if plugin_raw:
             parts = plugin_raw.split(";")
             result["plugin"] = parts[0].strip()
-            opts: Dict[str, str] = {}
+            opts: dict[str, str] = {}
             for part in parts[1:]:
                 if "=" in part:
                     k, _, v = part.partition("=")
@@ -312,7 +312,7 @@ def _parse_ss(link: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-def _parse_generic(link: str, proto: str) -> Optional[Dict[str, Any]]:
+def _parse_generic(link: str, proto: str) -> dict[str, Any] | None:
     """vless / trojan / vmess(AEAD) / hysteria2 / tuic / wireguard —
     همگی scheme://user@host:port?query#name هستند."""
     try:
@@ -325,7 +325,7 @@ def _parse_generic(link: str, proto: str) -> Optional[Dict[str, Any]]:
         server = (server or "").strip().strip("[]")
         if not server or port is None:
             return None
-        result: Dict[str, Any] = {
+        result: dict[str, Any] = {
             "proto": proto, "name": name or proto, "server": server, "port": port,
         }
         result.update(_common_fields(q, server))
@@ -385,7 +385,7 @@ def _parse_generic(link: str, proto: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-def _parse_config(link: str) -> Optional[Dict[str, Any]]:
+def _parse_config(link: str) -> dict[str, Any] | None:
     link = (link or "").strip()
     low = link.lower()
     if low.startswith("vmess://"):
@@ -472,8 +472,8 @@ def _yaml_escape(s: Any) -> str:
     return json.dumps(str(s if s is not None else ""), ensure_ascii=False)
 
 
-def _dedupe_names(parsed: List[Dict[str, Any]], remark_prefix: str) -> None:
-    names: List[str] = []
+def _dedupe_names(parsed: list[dict[str, Any]], remark_prefix: str) -> None:
+    names: list[str] = []
     for p in parsed:
         name = (p.get("name") or "").strip() or f"{remark_prefix or 'config'}-{len(names) + 1}"
         base, i = name, 1
@@ -484,7 +484,7 @@ def _dedupe_names(parsed: List[Dict[str, Any]], remark_prefix: str) -> None:
         p["_out_name"] = name
 
 
-def _parse_all(configs: List[str], fmt: str) -> List[Dict[str, Any]]:
+def _parse_all(configs: list[str], fmt: str) -> list[dict[str, Any]]:
     parsed, dropped = [], 0
     for link in configs or []:
         p = _parse_config(link)
@@ -499,7 +499,7 @@ def _parse_all(configs: List[str], fmt: str) -> List[Dict[str, Any]]:
 
 # ── تولید خروجی Clash / Mihomo (YAML) ──────────────────────────────────
 
-def _clash_transport(lines: List[str], p: Dict[str, Any]) -> bool:
+def _clash_transport(lines: list[str], p: dict[str, Any]) -> bool:
     """خطوط network/opts را اضافه می‌کند. False یعنی این ترنسپورت در
     Clash/Mihomo قابل نمایش نیست و کانفیگ باید حذف شود."""
     network = p.get("network") or "tcp"
@@ -561,7 +561,7 @@ def _clash_transport(lines: List[str], p: Dict[str, Any]) -> bool:
     return False
 
 
-def _clash_tls_lines(lines: List[str], p: Dict[str, Any], *, sni_key: str = "servername") -> None:
+def _clash_tls_lines(lines: list[str], p: dict[str, Any], *, sni_key: str = "servername") -> None:
     if p.get("sni"):
         lines.append(f"    {sni_key}: {_yaml_escape(p['sni'])}")
     # امن به‌صورت پیش‌فرض: فقط با allowInsecure صریح در لینک
@@ -581,15 +581,15 @@ def _clash_tls_lines(lines: List[str], p: Dict[str, Any], *, sni_key: str = "ser
             lines.append(f"      short-id: {_yaml_escape(p['sid'])}")
 
 
-def build_clash_yaml(configs: List[str], remark_prefix: str = "") -> str:
+def build_clash_yaml(configs: list[str], remark_prefix: str = "") -> str:
     parsed = _parse_all(configs, "clash")
     _dedupe_names(parsed, remark_prefix)
 
-    blocks: List[Tuple[str, List[str]]] = []
+    blocks: list[tuple[str, list[str]]] = []
     dropped = 0
     for p in parsed:
         proto = p["proto"]
-        lines: List[str] = [f"  - name: {_yaml_escape(p['_out_name'])}"]
+        lines: list[str] = [f"  - name: {_yaml_escape(p['_out_name'])}"]
         ok = True
         if proto in ("vmess", "vless", "trojan"):
             lines.append(f"    type: {proto}")
@@ -700,7 +700,7 @@ def build_clash_yaml(configs: List[str], remark_prefix: str = "") -> str:
     if not blocks:
         return "proxies: []\nproxy-groups: []\nrules:\n  - MATCH,DIRECT\n"
 
-    out: List[str] = ["proxies:"]
+    out: list[str] = ["proxies:"]
     for _, lines in blocks:
         out.extend(lines)
     names_yaml = ", ".join(_yaml_escape(n) for n, _ in blocks)
@@ -722,7 +722,7 @@ def build_clash_yaml(configs: List[str], remark_prefix: str = "") -> str:
 
 # ── تولید خروجی sing-box (JSON) ─────────────────────────────────────────
 
-def _singbox_transport(p: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
+def _singbox_transport(p: dict[str, Any]) -> tuple[dict[str, Any] | None, bool]:
     """(transport, ok) — ok=False یعنی sing-box این ترنسپورت را ندارد
     (xhttp/kcp) و کانفیگ باید حذف شود، نه اینکه بی‌صدا tcp شود."""
     network = p.get("network") or "tcp"
@@ -733,7 +733,7 @@ def _singbox_transport(p: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], boo
             return None, False
         return None, True
     if network == "ws":
-        t: Dict[str, Any] = {"type": "ws", "path": path}
+        t: dict[str, Any] = {"type": "ws", "path": path}
         if host:
             t["headers"] = {"Host": host}
         return t, True
@@ -757,10 +757,10 @@ def _singbox_transport(p: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], boo
     return None, False  # xhttp / kcp
 
 
-def _singbox_tls(p: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _singbox_tls(p: dict[str, Any]) -> dict[str, Any] | None:
     if not p.get("tls"):
         return None
-    tls: Dict[str, Any] = {
+    tls: dict[str, Any] = {
         "enabled": True,
         "server_name": p.get("sni") or p["server"],
         # امن به‌صورت پیش‌فرض؛ فقط allowInsecure صریح در لینک
@@ -779,12 +779,12 @@ def _singbox_tls(p: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return tls
 
 
-def build_singbox_json(configs: List[str], remark_prefix: str = "") -> str:
+def build_singbox_json(configs: list[str], remark_prefix: str = "") -> str:
     parsed = _parse_all(configs, "singbox")
     _dedupe_names(parsed, remark_prefix)
 
-    outbounds: List[Dict[str, Any]] = []
-    endpoints: List[Dict[str, Any]] = []
+    outbounds: list[dict[str, Any]] = []
+    endpoints: list[dict[str, Any]] = []
     dropped = 0
     for p in parsed:
         proto = p["proto"]
@@ -795,7 +795,7 @@ def build_singbox_json(configs: List[str], remark_prefix: str = "") -> str:
                 dropped += 1
                 continue
             # sing-box جدید WireGuard را endpoint می‌داند، نه outbound
-            ep: Dict[str, Any] = {
+            ep: dict[str, Any] = {
                 "type": "wireguard", "tag": tag, "mtu": int(p.get("mtu") or 1408),
                 "address": list(p.get("addresses") or []),
                 "private_key": p.get("private_key", ""),
@@ -822,7 +822,7 @@ def build_singbox_json(configs: List[str], remark_prefix: str = "") -> str:
                         proto, p.get("network"))
             continue
 
-        ob: Dict[str, Any] = {"tag": tag, "server": p["server"],
+        ob: dict[str, Any] = {"tag": tag, "server": p["server"],
                               "server_port": p["port"]}
         if proto == "vmess":
             ob.update({"type": "vmess", "uuid": p["uuid"],
@@ -902,7 +902,7 @@ def build_singbox_json(configs: List[str], remark_prefix: str = "") -> str:
     else:
         final = "direct"
 
-    doc: Dict[str, Any] = {"outbounds": outbounds, "route": {"final": final}}
+    doc: dict[str, Any] = {"outbounds": outbounds, "route": {"final": final}}
     if endpoints:
         doc["endpoints"] = endpoints
     return json.dumps(doc, ensure_ascii=False, indent=2)

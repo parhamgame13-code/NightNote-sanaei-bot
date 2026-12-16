@@ -8,15 +8,13 @@
 """دسترسی به کاربران، توابع پایه و لایه‌ی مجوز ادمین"""
 from __future__ import annotations
 
-from typing import Optional
-
 from app.config import settings
 from app.database.db import get_session
 from app.database.models import User
 
 
 def get_or_create_user(tg_id: int, username: str = "", full_name: str = "",
-                       referrer_id: Optional[int] = None) -> dict:
+                       referrer_id: int | None = None) -> dict:
     with get_session() as s:
         u = s.query(User).filter_by(tg_id=tg_id).first()
         created = False
@@ -49,7 +47,7 @@ def get_or_create_user(tg_id: int, username: str = "", full_name: str = "",
         }
 
 
-def find_user_by_identifier(identifier: str) -> Optional[dict]:
+def find_user_by_identifier(identifier: str) -> dict | None:
     """کاربر را با یوزرنیم (با/بدون @) یا آیدی عددی تلگرام پیدا می‌کند.
     خروجی dict ساده (تا از detach شدن session مشکلی پیش نیاید) یا None."""
     identifier = (identifier or "").strip().lstrip("@")
@@ -75,7 +73,7 @@ def get_or_create_user_minimal(tg_id: int) -> User:
         return u
 
 
-def get_referrer_id(tg_id: int) -> Optional[int]:
+def get_referrer_id(tg_id: int) -> int | None:
     with get_session() as s:
         u = s.query(User).filter_by(tg_id=tg_id).first()
         return u.referrer_id if u else None

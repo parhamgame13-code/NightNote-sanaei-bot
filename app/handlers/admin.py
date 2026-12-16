@@ -17,27 +17,48 @@ from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from app.config import settings
 from app.database.db import get_session, get_setting, set_setting
-from app.database.models import (BotText, DiscountCode, Panel, Plan, PlanPanel,
-                                 Service, SubBackup, Ticket, TicketMessage, Transaction, User)
+from app.database.models import (
+    BotText,
+    DiscountCode,
+    Panel,
+    Plan,
+    PlanPanel,
+    Service,
+    SubBackup,
+    Ticket,
+    TicketMessage,
+    Transaction,
+    User,
+)
 from app.handlers.states import AdminStates
 from app.keyboards.menus import admin_menu_kb
 from app.keyboards.styled import DANGER, PRIMARY, SUCCESS, ikb
-from app.panel.xui import (XUIClient, build_client_configs, fetch_sub_raw_debug,
-                            make_client_from_panel)
-from app.services import pricing, provisioning, repo, wallet
-from app.services.settings_store import (EDITABLE_KEYS, LABELS, get_biz, set_biz,
-                                         get_bot_active, set_bot_active)
-from app.utils.helpers import (code_html, esc, format_toman, human_bytes,
-                               is_finite_number, jalali_or_iso, log_action,
-                               parse_amount, parse_int_in_range)
+from app.panel.xui import XUIClient, build_client_configs, fetch_sub_raw_debug, make_client_from_panel
+from app.services import provisioning, repo, wallet
+from app.services.settings_store import EDITABLE_KEYS, LABELS, get_biz, get_bot_active, set_biz, set_bot_active
+from app.utils.helpers import (
+    code_html,
+    esc,
+    format_toman,
+    human_bytes,
+    is_finite_number,
+    jalali_or_iso,
+    log_action,
+    parse_amount,
+    parse_int_in_range,
+)
 from app.utils.i18n import key_label, list_keys, t
-from app.utils.premium_emoji import (get_registered_emojis, is_premium_active,
-                                     register_emoji, set_premium_active,
-                                     unregister_emoji)
+from app.utils.premium_emoji import (
+    get_registered_emojis,
+    is_premium_active,
+    register_emoji,
+    set_premium_active,
+    unregister_emoji,
+)
 
 router = Router()
 
@@ -117,7 +138,7 @@ def validate_rate_setting(key: str, raw_value: str) -> tuple[bool, str]:
     if val is None:
         return False, (f"مقدار نامعتبر است؛ برای {key} عددی بین "
                        f"{lo:g} و {hi:g} بفرستید.")
-    return True, ("%g" % val)
+    return True, f"{val:g}"
 
 
 # جلوگیری از اجرای هم‌زمان یک عملیات تخریبی با دابل‌کلیک (تمدید/حذف سرویس).
@@ -191,7 +212,7 @@ async def adm_stats(call: CallbackQuery, state: FSMContext):
     await state.clear()
     role = repo.admin_role_for(call.from_user.id)
     is_manager = role in ("owner", "full")
-    now = dt.datetime.now(dt.timezone.utc)
+    now = dt.datetime.now(dt.UTC)
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
     month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     week7_ahead = now + dt.timedelta(days=7)
@@ -286,7 +307,7 @@ async def cmd_revenue(message: Message):
 
 async def _send_finance_report(target) -> None:
     """هسته‌ی مشترک گزارش مالی — هم از callback (adm:finance) و هم از /revenue صدا زده می‌شود."""
-    now = dt.datetime.now(dt.timezone.utc)
+    now = dt.datetime.now(dt.UTC)
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
     yesterday = today - dt.timedelta(days=1)
     week = today - dt.timedelta(days=7)
@@ -383,8 +404,9 @@ async def cmd_health(message: Message):
             Transaction.status == "pending", Transaction.kind.in_(["card", "wallet"])
         ).count()
 
-    from app.panel.xui import make_client_from_panel
     import asyncio as _asyncio
+
+    from app.panel.xui import make_client_from_panel
 
     async def _ping(panel_obj):
         try:
@@ -398,7 +420,7 @@ async def cmd_health(message: Message):
     pings = await _asyncio.gather(*[_ping(p) for *_, p in panel_data], return_exceptions=True)
 
     lines = ["🩺 <b>وضعیت سیستم</b>\n", "🖥 <b>پنل‌ها:</b>"]
-    for (pid, name, active, capacity, _), ok in zip(panel_data, pings):
+    for (_pid, name, active, capacity, _), ok in zip(panel_data, pings, strict=False):
         online = "🟢" if ok is True else "🔴"
         if capacity > 0:
             pct = round(active / capacity * 100)
@@ -413,7 +435,7 @@ async def cmd_health(message: Message):
     if last_backup:
         try:
             last_dt = dt.datetime.fromisoformat(last_backup)
-            hours_ago = round((dt.datetime.now(dt.timezone.utc) - last_dt).total_seconds() / 3600, 1)
+            hours_ago = round((dt.datetime.now(dt.UTC) - last_dt).total_seconds() / 3600, 1)
             backup_line = f"💾 آخرین بکاپ: {hours_ago} ساعت پیش"
         except Exception:
             backup_line = f"💾 آخرین بکاپ: {last_backup}"
@@ -605,7 +627,7 @@ async def cmd_fix_sublinks(message: Message):
                         diag = " → روی هیچ inbound این پنل پیدا نشد (احتمالاً از پنل حذف شده)"
                     elif not info["enable"]:
                         diag = " → روی پنل غیرفعال (enable=false) است، برای همین ساب چیزی نمی‌دهد"
-                    elif info["expiryTime"] and info["expiryTime"] < int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000):
+                    elif info["expiryTime"] and info["expiryTime"] < int(dt.datetime.now(dt.UTC).timestamp() * 1000):
                         diag = " → تاریخ انقضایش روی خودِ پنل گذشته"
                     else:
                         diag = (f" → روی پنل فعال و سالم به‌نظر می‌رسد (inbound #{info['inbound_id']}) "
@@ -787,8 +809,9 @@ async def adm_panel_test(call: CallbackQuery):
                                      ]]))
         return
 
-    from app.panel.xui import make_client_from_panel
     import asyncio as _asyncio
+
+    from app.panel.xui import make_client_from_panel
 
     async def _test_one(panel_obj):
         try:
@@ -804,7 +827,7 @@ async def adm_panel_test(call: CallbackQuery):
                                     return_exceptions=True)
 
     lines = ["🖥 <b>نتیجه تست پنل‌ها:</b>\n"]
-    for (pid, name, _), res in zip(panel_data, results):
+    for (_pid, name, _), res in zip(panel_data, results, strict=False):
         if isinstance(res, Exception):
             lines.append(f"❌ <b>{name}</b> — خطا: {str(res)[:50]}")
         elif res[0]:
@@ -843,8 +866,9 @@ async def adm_panel_stats(call: CallbackQuery):
         )
         return
 
-    from app.panel.xui import make_client_from_panel
     import asyncio as _asyncio
+
+    from app.panel.xui import make_client_from_panel
 
     async def _fetch_stats(panel_obj):
         try:
@@ -863,7 +887,7 @@ async def adm_panel_stats(call: CallbackQuery):
     lines = ["📊 <b>آمار زنده پنل‌ها</b>\n"]
     total_active = total_inactive = total_bytes = 0
 
-    for (pid, name, _), res in zip(panel_list, results):
+    for (_pid, name, _), res in zip(panel_list, results, strict=False):
         if isinstance(res, Exception):
             lines.append(f"❌ <b>{name}</b> — خطا: {str(res)[:60]}\n")
             continue
@@ -1170,7 +1194,7 @@ async def do_search_service(message: Message, state: FSMContext):
     await state.clear()
 
     import datetime as _dt
-    now = _dt.datetime.now(_dt.timezone.utc)
+    now = _dt.datetime.now(_dt.UTC)
 
     with get_session() as s:
         # جستجو بر اساس remark سرویس
@@ -1223,7 +1247,7 @@ async def do_search_service(message: Message, state: FSMContext):
             if svc.expire_at:
                 exp = svc.expire_at
                 if exp.tzinfo is None:
-                    exp = exp.replace(tzinfo=_dt.timezone.utc)
+                    exp = exp.replace(tzinfo=_dt.UTC)
                 days_left = (exp - now).days
                 exp_str = f"{days_left}روز" if days_left >= 0 else "منقضی"
             else:
@@ -1244,7 +1268,7 @@ async def adm_service_detail(call: CallbackQuery):
     sid = int(call.data.split(":")[1])
     is_manager = repo.can_manage(call.from_user.id)
     import datetime as _dt
-    now = _dt.datetime.now(_dt.timezone.utc)
+    now = _dt.datetime.now(_dt.UTC)
 
     with get_session() as s:
         svc = s.query(Service).filter_by(id=sid).first()
@@ -1265,7 +1289,7 @@ async def adm_service_detail(call: CallbackQuery):
         if svc.expire_at:
             exp = svc.expire_at
             if exp.tzinfo is None:
-                exp = exp.replace(tzinfo=_dt.timezone.utc)
+                exp = exp.replace(tzinfo=_dt.UTC)
             days_left = (exp - now).days
             exp_str = jalali_or_iso(exp) + (f" ({days_left} روز)" if days_left >= 0 else " (منقضی)")
         else:
@@ -1832,7 +1856,7 @@ async def _sync_render(target, state: FSMContext, edit: bool = True) -> None:
     total_gb = round(c["total_gb_bytes"] / (1024 ** 3), 2) if c["total_gb_bytes"] else 0
     expire_txt = "بدون انقضا"
     if c["expiry_ms"]:
-        expire_txt = jalali_or_iso(dt.datetime.fromtimestamp(c["expiry_ms"] / 1000, tz=dt.timezone.utc))
+        expire_txt = jalali_or_iso(dt.datetime.fromtimestamp(c["expiry_ms"] / 1000, tz=dt.UTC))
     status_txt = "🟢 فعال" if c["enable"] else "🔴 غیرفعال"
     used_txt = human_bytes(c["up"] + c["down"])
 
@@ -3372,7 +3396,7 @@ async def subbk_view(call: CallbackQuery):
         if b.source_type == "url":
             detail = f"🔗 لینک: <code>{esc(b.source_url)}</code>"
         else:
-            n_lines = len([l for l in (b.raw_configs or "").splitlines() if l.strip()])
+            n_lines = len([ln for ln in (b.raw_configs or "").splitlines() if ln.strip()])
             detail = f"📋 متن خام — تقریباً {n_lines} خط کانفیگ ذخیره‌شده"
     txt = (
         f"🎒 <b>بک‌آپ #{b.id}</b>\n"
@@ -4086,7 +4110,7 @@ async def delemoji(call: CallbackQuery):
     await _render_premium_emoji_menu(call)
 
 
-async def _broadcast_bot_online(bot: "Bot") -> None:
+async def _broadcast_bot_online(bot: Bot) -> None:
     """ارسال پیام همگانی «ربات روشن شد» به تمام کاربران غیربن‌شده."""
     with get_session() as s:
         ids = [u.tg_id for u in s.query(User).filter_by(is_banned=False).all()]

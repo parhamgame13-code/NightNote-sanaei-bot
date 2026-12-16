@@ -12,18 +12,23 @@ import math
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
-from aiogram.types import (CallbackQuery, InlineKeyboardButton,
-                           InlineKeyboardMarkup, Message)
-
-from app.keyboards.styled import DANGER, PRIMARY, SUCCESS, ikb
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from app.database.db import get_session
-from app.database.models import DiscountCode, Panel, Plan, PlanPanel, User
+from app.database.models import Panel, Plan, PlanPanel
 from app.handlers.states import BuyStates
-from app.keyboards.menus import (back_to_menu_kb, categories_kb, confirm_buy_kb,
-                                  custom_name_kb, delivery_kb, plans_kb,
-                                  resolve_category_callback, vol_confirm_kb,
-                                  vol_locations_kb)
+from app.keyboards.menus import (
+    back_to_menu_kb,
+    categories_kb,
+    confirm_buy_kb,
+    custom_name_kb,
+    delivery_kb,
+    plans_kb,
+    resolve_category_callback,
+    vol_confirm_kb,
+    vol_locations_kb,
+)
+from app.keyboards.styled import DANGER, PRIMARY, SUCCESS, ikb
 from app.services import discount, provisioning, referral, repo, wallet
 from app.utils.helpers import config_delivery_text, format_toman, log_action
 from app.utils.i18n import t
@@ -807,7 +812,7 @@ async def _finalize_volume_purchase(bot, tg_id: int, lang: str,
 
     def _restore_free(n: float) -> None:
         if n > 0:
-            wallet.add_free_gb(tg_id, n, description=f"بازگشت گیگ رایگان سرویس حجمی ناموفق")
+            wallet.add_free_gb(tg_id, n, description="بازگشت گیگ رایگان سرویس حجمی ناموفق")
 
     desc = f"خرید سرویس حجمی {total_gb}GB"
     if free_used_gb:

@@ -1,5 +1,5 @@
 [Unit]
-Description=Sanaei VPN Telegram Bot
+Description=Sanaei VPN Telegram Bot (NightNote)
 After=network-online.target
 Wants=network-online.target
 
@@ -7,13 +7,22 @@ Wants=network-online.target
 Type=simple
 # مسیر پروژه را مطابق سرور خود تنظیم کنید
 WorkingDirectory=/opt/sanaei_bot
-# استفاده از محیط مجازی پایتون (در صورت ساخت venv)
 ExecStart=/opt/sanaei_bot/venv/bin/python /opt/sanaei_bot/bot.py
-Restart=always
+Restart=on-failure
 RestartSec=5
-# کاربر اجراکننده را مطابق سرور تنظیم کنید
-User=root
+# کاربر اختصاصی غیرروت بسازید: useradd --system --home /opt/sanaei_bot sanaei
+User=sanaei
+Group=sanaei
 Environment=PYTHONUNBUFFERED=1
+# سخت‌سازی systemd
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/sanaei_bot/data
+CapabilityBoundingSet=
+LockPersonality=true
+RestrictSUIDSGID=true
 
 [Install]
 WantedBy=multi-user.target

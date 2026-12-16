@@ -14,9 +14,9 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from app.keyboards.menus import force_join_kb, lang_kb, main_menu_kb
+from app.middlewares.guard import not_joined_channels
 from app.services import referral, repo
 from app.services.settings_store import free_trial_enabled, get_force_channels
-from app.middlewares.guard import not_joined_channels
 from app.utils.helpers import esc
 from app.utils.i18n import SUPPORTED_LANGS, normalize_lang, t
 

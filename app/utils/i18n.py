@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import os
 from functools import lru_cache
-from typing import Dict
 
 from app.config import settings
 
@@ -32,7 +31,7 @@ def normalize_lang(lang: str | None) -> str:
 
 
 @lru_cache
-def _load(lang: str) -> Dict[str, str]:
+def _load(lang: str) -> dict[str, str]:
     lang = normalize_lang(lang)
     path = os.path.join(_LOCALE_DIR, f"{lang}.json")
     # دفاع دوم: مسیر نهایی حتماً داخل پوشه‌ی locales باشد.
@@ -88,7 +87,7 @@ def list_keys() -> list[str]:
 
 
 # برچسب فارسی هر کلید برای نمایش خوانا در پنل «ویرایش متن‌ها»
-KEY_LABELS_FA: Dict[str, str] = {
+KEY_LABELS_FA: dict[str, str] = {
     "admin_panel": "پنل مدیریت",
     "ask_custom_name": "درخواست نام دلخواه سرویس",
     "back": "دکمه بازگشت",

@@ -23,14 +23,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Dict, List, Optional, Tuple
 
 log = logging.getLogger("ip_healthcheck")
 
 # کش درون‌حافظه‌ای: (panel_id, port, ips) -> (timestamp, [ip, ...])
-_CACHE: Dict[Tuple[int, int, Tuple[str, ...]], Tuple[float, List[str]]] = {}
+_CACHE: dict[tuple[int, int, tuple[str, ...]], tuple[float, list[str]]] = {}
 _CACHE_TTL_SECONDS = 150  # ۲.۵ دقیقه
-_LOCKS: Dict[Tuple[int, int, Tuple[str, ...]], asyncio.Lock] = {}
+_LOCKS: dict[tuple[int, int, tuple[str, ...]], asyncio.Lock] = {}
 
 _MAX_IPS = 100
 _MAX_CONCURRENCY = 20
@@ -40,7 +39,7 @@ _MIN_TIMEOUT, _MAX_TIMEOUT = 0.2, 5.0
 _CLOSE_GRACE_SECONDS = 0.05
 
 
-async def check_ip_health(ip: str, port: int, timeout: float = 2.5) -> Optional[float]:
+async def check_ip_health(ip: str, port: int, timeout: float = 2.5) -> float | None:
     """یک TCP-connect ساده به (ip, port) می‌زند. اگر وصل شد و باز ماند،
     تأخیر به میلی‌ثانیه برمی‌گردد؛ در غیر این صورت None."""
     ip = (ip or "").strip().strip("[]")
@@ -60,7 +59,7 @@ async def check_ip_health(ip: str, port: int, timeout: float = 2.5) -> Optional[
             data = await asyncio.wait_for(reader.read(1), _CLOSE_GRACE_SECONDS)
             if data == b"":
                 return None
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pass  # باز و ساکت = رفتار مورد انتظار
         except Exception:
             return None
@@ -76,8 +75,8 @@ async def check_ip_health(ip: str, port: int, timeout: float = 2.5) -> Optional[
                 pass
 
 
-async def rank_clean_ips(ips: List[str], port: int, concurrency: int = 10,
-                         timeout: float = 2.5) -> List[str]:
+async def rank_clean_ips(ips: list[str], port: int, concurrency: int = 10,
+                         timeout: float = 2.5) -> list[str]:
     """همه‌ی ips را موازی (با سقف هم‌زمانی/تعداد/تایم‌اوت) چک می‌کند،
     فقط سالم‌ها را نگه می‌دارد و بر اساس تأخیر صعودی مرتب می‌کند.
     اگر هیچ‌کدام سالم نبودند، لیست خالی برمی‌گردد."""
@@ -89,13 +88,13 @@ async def rank_clean_ips(ips: List[str], port: int, concurrency: int = 10,
     concurrency = min(max(int(concurrency or 1), 1), _MAX_CONCURRENCY)
     sem = asyncio.Semaphore(concurrency)
 
-    async def _probe(ip: str) -> Tuple[str, Optional[float]]:
+    async def _probe(ip: str) -> tuple[str, float | None]:
         async with sem:
             return ip, await check_ip_health(ip, port, timeout=timeout)
 
     results = await asyncio.gather(*[_probe(ip) for ip in unique],
                                    return_exceptions=True)
-    healthy: List[Tuple[str, float]] = []
+    healthy: list[tuple[str, float]] = []
     for r in results:
         if isinstance(r, Exception):
             continue
@@ -110,7 +109,7 @@ async def rank_clean_ips(ips: List[str], port: int, concurrency: int = 10,
     return [ip for ip, _ in healthy]
 
 
-async def get_ranked_clean_ips(panel_id: int, ips: List[str], port: int) -> List[str]:
+async def get_ranked_clean_ips(panel_id: int, ips: list[str], port: int) -> list[str]:
     """نسخه‌ی کش‌شده‌ی rank_clean_ips. کلید کش شامل خود لیست IPها و
     پورت است تا تغییر لیست پنل، نتیجه‌ی کهنه ندهد؛ قفل per-key هم
     جلوی stampede (چند درخواست هم‌زمان = چند دور چک) را می‌گیرد."""

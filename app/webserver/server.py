@@ -34,7 +34,6 @@ import logging
 import re
 import time
 from collections import defaultdict, deque
-from typing import Deque, Dict, List, Optional, Tuple
 
 from aiohttp import web
 from aiohttp.web_log import AccessLogger
@@ -42,10 +41,12 @@ from aiohttp.web_log import AccessLogger
 from app.config import settings
 from app.database.db import get_session
 from app.database.models import Panel, Service
-from app.panel.xui import build_client_configs, make_client_from_panel
 from app.panel.sub_formats import (
-    build_clash_yaml, build_singbox_json, detect_client_format,
+    build_clash_yaml,
+    build_singbox_json,
+    detect_client_format,
 )
+from app.panel.xui import build_client_configs, make_client_from_panel
 from app.webserver.template import render_sub_page
 
 log = logging.getLogger("webserver")
@@ -89,7 +90,7 @@ class _RateLimiter:
     """sliding-window ساده‌ی درون‌حافظه‌ای."""
 
     def __init__(self) -> None:
-        self._hits: Dict[str, Deque[float]] = defaultdict(deque)
+        self._hits: dict[str, deque[float]] = defaultdict(deque)
         self._lock = asyncio.Lock()
 
     async def allow(self, key: str, limit: int) -> bool:
@@ -113,8 +114,8 @@ class _RateLimiter:
 _rate_limiter = _RateLimiter()
 
 # کش کوتاه‌مدت: service_id -> (timestamp, configs) / (timestamp, traffic)
-_config_cache: Dict[int, Tuple[float, List[str]]] = {}
-_traffic_cache: Dict[int, Tuple[float, Optional[dict]]] = {}
+_config_cache: dict[int, tuple[float, list[str]]] = {}
+_traffic_cache: dict[int, tuple[float, dict | None]] = {}
 
 
 def _client_ip(request: web.Request) -> str:
@@ -162,7 +163,7 @@ def _apply_sub_headers(resp: web.Response, *, traffic: dict | None, total_gb: in
         total = total_from_panel or (int(total_gb) * 1024 ** 3 if total_gb else 0)
         parts = [f"upload={up}", f"download={down}", f"total={total}"]
         if expire_at:
-            exp_utc = expire_at if expire_at.tzinfo else expire_at.replace(tzinfo=dt.timezone.utc)
+            exp_utc = expire_at if expire_at.tzinfo else expire_at.replace(tzinfo=dt.UTC)
             parts.append(f"expire={int(exp_utc.timestamp())}")
         resp.headers["Subscription-Userinfo"] = "; ".join(parts)
     resp.headers["Profile-Update-Interval"] = "12"
@@ -171,7 +172,7 @@ def _apply_sub_headers(resp: web.Response, *, traffic: dict | None, total_gb: in
         resp.headers["Profile-Title"] = f"base64:{title_b64}"
 
 
-def effective_service_status(status: str, expire_at, traffic: Optional[dict]) -> str:
+def effective_service_status(status: str, expire_at, traffic: dict | None) -> str:
     """وضعیت واقعی سرویس: دیتابیس + تاریخ انقضا + وضعیت لحظه‌ای پنل
     (enable=False یا اتمام حجم). خروجی یکی از active/expired/disabled/
     quota/deleted/... است؛ هر چیزی غیر از active یعنی بدون کانفیگ."""
@@ -179,8 +180,8 @@ def effective_service_status(status: str, expire_at, traffic: Optional[dict]) ->
     if st in _BLOCKED_STATUSES:
         return st
     if expire_at:
-        exp_utc = expire_at if expire_at.tzinfo else expire_at.replace(tzinfo=dt.timezone.utc)
-        if exp_utc <= dt.datetime.now(dt.timezone.utc):
+        exp_utc = expire_at if expire_at.tzinfo else expire_at.replace(tzinfo=dt.UTC)
+        if exp_utc <= dt.datetime.now(dt.UTC):
             return "expired"
     if traffic:
         total = int(traffic.get("total") or 0)
@@ -193,7 +194,7 @@ def effective_service_status(status: str, expire_at, traffic: Optional[dict]) ->
     return "active" if st == "active" else st
 
 
-async def _get_traffic(service_id: int) -> Optional[dict]:
+async def _get_traffic(service_id: int) -> dict | None:
     """ترافیک لحظه‌ای با کش ۶۰ ثانیه‌ای — refresh_traffic هر بار به پنل
     لاگین می‌کند و نباید به ازای هر درخواست ساب اجرا شود."""
     now = time.monotonic()
@@ -211,7 +212,7 @@ async def _get_traffic(service_id: int) -> Optional[dict]:
 
 
 async def _get_configs(service_id: int, panel_obj, sub_link, disp_name: str,
-                       client_uuid, client_email, backup_ids_csv: str) -> List[str]:
+                       client_uuid, client_email, backup_ids_csv: str) -> list[str]:
     """کانفیگ‌های پنل + بک‌آپ شخصی، با کش ۶۰ ثانیه‌ای. فقط برای سرویس
     فعال صدا زده می‌شود. هیچ نوشتنی در دیتابیس/پنل انجام نمی‌شود."""
     now = time.monotonic()
@@ -219,7 +220,7 @@ async def _get_configs(service_id: int, panel_obj, sub_link, disp_name: str,
     if cached and now - cached[0] < _CACHE_TTL:
         return list(cached[1])
 
-    configs: List[str] = []
+    configs: list[str] = []
     try:
         configs = await build_client_configs(
             panel_obj, sub_link, display_name=disp_name) if (panel_obj and sub_link) else []

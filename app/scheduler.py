@@ -8,23 +8,21 @@
 """زمان‌بند: قطع/حذف منقضی‌ها، اعلان‌ها، بکاپ خودکار، پیام زمان‌بندی‌شده"""
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import os
-import sqlite3
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramRetryAfter
-from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup
-from app.keyboards.styled import DANGER, PRIMARY, SUCCESS, ikb
+from aiogram.types import FSInputFile, InlineKeyboardMarkup
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-
-import asyncio
 
 from app.config import settings
 from app.database.db import get_session, get_setting, set_setting
 from app.database.models import Panel, Plan, Service, User
+from app.keyboards.styled import PRIMARY, SUCCESS, ikb
 from app.services import pricing, provisioning, ton, wallet
-from app.utils.helpers import days_until, human_bytes, format_toman, progress_bar
+from app.utils.helpers import days_until, format_toman, human_bytes, progress_bar
 from app.utils.premium_emoji import pemoji
 
 scheduler = AsyncIOScheduler(timezone="UTC")
@@ -58,21 +56,21 @@ def setup_scheduler(bot: Bot) -> None:
     scheduler.add_job(_expire_check,
                       "interval", minutes=max(1, settings.EXPIRE_CHECK_MINUTES),
                       id="expire_disable", args=[bot],
-                      next_run_time=dt.datetime.now(dt.timezone.utc))
+                      next_run_time=dt.datetime.now(dt.UTC))
     # هر روز ۳ بامداد: حذف کامل سرویس‌هایی که مهلت ۷روزه‌ی بعد از انقضا را
     # رد کرده‌اند. جاب حذف هیچ‌وقت بلافاصله هنگام بالا آمدن ربات اجرا
     # نمی‌شود (اولین اجرا با تأخیر) تا ری‌استارت/دیپلوی باعث حذف ناگهانی نشود.
     scheduler.add_job(provisioning.disable_or_delete_expired,
                       "cron", hour=3, id="expire_delete",
                       kwargs={"delete": True},
-                      next_run_time=dt.datetime.now(dt.timezone.utc)
+                      next_run_time=dt.datetime.now(dt.UTC)
                       + dt.timedelta(minutes=30))
     # تست‌های رایگان هم همان مهلت را دارند؛ جابشان هر ۳۰ دقیقه است ولی
     # اولین اجرایش بعد از بالا آمدن ربات با تأخیر است.
     scheduler.add_job(provisioning.disable_or_delete_expired,
                       "interval", minutes=30, id="expire_delete_trials",
                       kwargs={"delete": True, "trial_only": True},
-                      next_run_time=dt.datetime.now(dt.timezone.utc)
+                      next_run_time=dt.datetime.now(dt.UTC)
                       + dt.timedelta(minutes=15))
     # هر ۶ ساعت: بررسی اعلان حجم و انقضا
     scheduler.add_job(check_notifications, "interval", hours=6, id="notify", args=[bot])
@@ -96,7 +94,7 @@ def setup_scheduler(bot: Bot) -> None:
     # ندارد و فقط فشار بی‌مورد روی پنل‌ها می‌زند)
     scheduler.add_job(provisioning.snapshot_traffic_all, "interval",
                       hours=6, id="traffic_snapshot",
-                      next_run_time=dt.datetime.now(dt.timezone.utc))
+                      next_run_time=dt.datetime.now(dt.UTC))
 
     scheduler.start()
 
@@ -111,7 +109,7 @@ def setup_scheduler(bot: Bot) -> None:
 
 async def _expire_check(bot: Bot) -> None:
     """قطع سرویس‌های منقضی — ابتدا تمدید خودکار برای واجدین شرط، سپس قطع بقیه."""
-    now = dt.datetime.now(dt.timezone.utc)
+    now = dt.datetime.now(dt.UTC)
     with get_session() as s:
         services = s.query(Service).filter(Service.status == "active").all()
         # فقط سرویس‌هایی که auto_renew دارند و plan_id دارند
@@ -119,7 +117,7 @@ async def _expire_check(bot: Bot) -> None:
         for svc in services:
             exp = svc.expire_at
             if exp and exp.tzinfo is None:
-                exp = exp.replace(tzinfo=dt.timezone.utc)
+                exp = exp.replace(tzinfo=dt.UTC)
             if exp and exp < now and bool(getattr(svc, "auto_renew", False)) and svc.plan_id:
                 candidates.append((svc.id, svc.user_id))
         user_map = {u.id: (u.tg_id, u.lang or "fa") for u in s.query(User).all()}
@@ -243,7 +241,7 @@ async def check_notifications(bot: Bot | None = None) -> None:
 
     renewed_sids: set[int] = set()
     # اعلان انقضا (۳ روز مانده)
-    for sid, uid, remark, expire_at, n_traffic, n_expiry, auto_renew, plan_id, plan_price in rows:
+    for sid, uid, remark, expire_at, _n_traffic, n_expiry, auto_renew, plan_id, plan_price in rows:
         tg_id_lang = user_map.get(uid)
         if not tg_id_lang:
             continue
@@ -306,7 +304,7 @@ async def check_notifications(bot: Bot | None = None) -> None:
             *[provisioning.refresh_traffic(sid) for sid, _, _, _ in pending],
             return_exceptions=True,
         )
-        for (sid, uid, remark, plan_id), traffic in zip(pending, results):
+        for (sid, uid, remark, _plan_id), traffic in zip(pending, results, strict=False):
             if isinstance(traffic, Exception) or not traffic or not traffic["total"]:
                 continue
             tg_id_lang = user_map.get(uid)
@@ -356,7 +354,7 @@ async def weekly_traffic_report(bot: Bot | None = None) -> None:
 
     # گروه‌بندی بر اساس کاربر
     user_svcs: dict[int, list[tuple]] = {}
-    for sid, uid, remark, plan_id in rows:
+    for sid, uid, remark, _plan_id in rows:
         user_svcs.setdefault(uid, []).append((sid, remark))
 
     for uid, svc_list in user_svcs.items():
@@ -372,7 +370,7 @@ async def weekly_traffic_report(bot: Bot | None = None) -> None:
         )
 
         lines = []
-        for (sid, remark), traffic in zip(svc_list, traffics):
+        for (_sid, remark), traffic in zip(svc_list, traffics, strict=False):
             if isinstance(traffic, Exception) or not traffic:
                 continue
             used = human_bytes(traffic["used"])
@@ -507,7 +505,7 @@ async def do_backup(bot: Bot, chat_id: int | None = None) -> None:
                     pass
         await bot.send_document(target, FSInputFile(str(dst)),
                                 caption=f"💾 بکاپ دیتابیس {ts}")
-        set_setting("last_backup_at", dt.datetime.now(dt.timezone.utc).isoformat())
+        set_setting("last_backup_at", dt.datetime.now(dt.UTC).isoformat())
     except Exception as e:
         try:
             await bot.send_message(target, f"❌ خطا در بکاپ: {e}")

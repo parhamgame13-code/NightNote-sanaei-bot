@@ -18,8 +18,12 @@ import zipfile
 import pytest
 
 from app.panel.sub_formats import (
-    build_clash_yaml, build_singbox_json, detect_client_format,
-    is_app_client, swap_config_host, _parse_config,
+    _parse_config,
+    build_clash_yaml,
+    build_singbox_json,
+    detect_client_format,
+    is_app_client,
+    swap_config_host,
 )
 
 VLESS = ("vless://11111111-2222-3333-4444-555555555555@example.com:443"
@@ -230,7 +234,7 @@ def test_ipv6_host_swap_vmess_and_ss_legacy():
 # ── sub-backup SSRF validation ─────────────────────────────────────────
 
 def test_sub_backup_url_validation():
-    from app.services.sub_backup import validate_backup_url, _is_public_ip
+    from app.services.sub_backup import _is_public_ip, validate_backup_url
     assert validate_backup_url("https://sub.example.com/abc") is None
     assert validate_backup_url("http://8.8.8.8:8080/sub") is None
     for bad in ("file:///etc/passwd", "gopher://example.com/",
@@ -274,7 +278,7 @@ def test_secure_backup_path_perms(tmp_path, monkeypatch):
 
 def _setup_db():
     from app.database.db import engine, get_session
-    from app.database.models import Base, Panel, Service, User
+    from app.database.models import Base, Panel, User
     Base.metadata.create_all(engine)
     with get_session() as s:
         user = s.query(User).filter_by(tg_id=999001).first()
@@ -313,8 +317,9 @@ def _make_service(user_id, panel_id, token, status="active", expire_at=None):
 def _run_sub_requests(monkeypatch, traffic, requests):
     """requests: [(token, ua)] -> [(status, headers, text)] با mock کامل."""
     from aiohttp.test_utils import TestClient, TestServer
-    from app.webserver import server
+
     from app.services import provisioning, sub_backup
+    from app.webserver import server
 
     async def fake_configs(panel, sub_link, display_name=""):
         return [VLESS]
@@ -355,7 +360,7 @@ BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/120 Safari
 
 def test_expired_sub_returns_no_configs(monkeypatch):
     user_id, panel_id = _setup_db()
-    past = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1)
+    past = dt.datetime.now(dt.UTC) - dt.timedelta(days=1)
     _make_service(user_id, panel_id, "b5-expired-token", "expired", past)
     results = _run_sub_requests(monkeypatch, ACTIVE_TRAFFIC, [
         ("b5-expired-token", "v2rayNG/1.8"),
@@ -376,7 +381,7 @@ def test_expired_sub_returns_no_configs(monkeypatch):
 
 def test_disabled_and_quota_sub_return_no_configs(monkeypatch):
     user_id, panel_id = _setup_db()
-    future = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=10)
+    future = dt.datetime.now(dt.UTC) + dt.timedelta(days=10)
     _make_service(user_id, panel_id, "b5-disabled-token", "disabled", future)
     _make_service(user_id, panel_id, "b5-quota-token", "active", future)
     _make_service(user_id, panel_id, "b5-paneloff-token", "active", future)
@@ -400,7 +405,7 @@ def test_disabled_and_quota_sub_return_no_configs(monkeypatch):
 
 def test_active_sub_still_serves_configs_and_backups(monkeypatch):
     user_id, panel_id = _setup_db()
-    future = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=10)
+    future = dt.datetime.now(dt.UTC) + dt.timedelta(days=10)
     _make_service(user_id, panel_id, "b5-active-token", "active", future)
     results = _run_sub_requests(monkeypatch, ACTIVE_TRAFFIC, [
         ("b5-active-token", "v2rayNG/1.8"),

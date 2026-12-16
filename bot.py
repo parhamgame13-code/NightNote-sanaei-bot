@@ -21,8 +21,7 @@ from app.config import settings
 from app.database.db import init_db
 from app.handlers import register_all
 from app.middlewares.errors import ErrorReportMiddleware
-from app.middlewares.guard import (BanMiddleware, ForceJoinMiddleware,
-                                  MaintenanceMiddleware, ThrottleMiddleware)
+from app.middlewares.guard import BanMiddleware, ForceJoinMiddleware, MaintenanceMiddleware, ThrottleMiddleware
 from app.middlewares.premium_emoji_request import PremiumEmojiRequestMiddleware
 from app.scheduler import setup_scheduler
 from app.webserver.server import start_webserver

@@ -34,7 +34,6 @@ import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Dict, List, Optional
 from urllib.parse import unquote, urlparse
 from urllib.request import pathname2url
 
@@ -133,13 +132,13 @@ def _safe_member_dest(dest_dir: Path, member_name: str) -> Path:
     return dest
 
 
-def safe_extract_archive(archive_path: str, dest_dir: str) -> List[Path]:
+def safe_extract_archive(archive_path: str, dest_dir: str) -> list[Path]:
     """استخراج امن zip/tar: بدون symlink/hardlink، بدون path traversal،
     با سقف تعداد و حجم کل. لیست فایل‌های استخراج‌شده برمی‌گردد."""
     validate_restore_file(archive_path)
     dest_root = Path(dest_dir)
     dest_root.mkdir(parents=True, exist_ok=True)
-    extracted: List[Path] = []
+    extracted: list[Path] = []
     total = 0
 
     def _write(dest: Path, data_stream, size: int) -> None:
@@ -210,11 +209,11 @@ def _sqlite_ro_engine(path: str):
     return create_engine(f"sqlite:///file:{pathname2url(path)}?mode=ro&uri=true")
 
 
-def inspect_sqlite(path: str) -> Dict[str, int]:
+def inspect_sqlite(path: str) -> dict[str, int]:
     """تعداد ردیف جدول‌های اصلی داخل یک فایل بکاپ SQLite (فقط‌خواندنی)."""
     validate_restore_file(path)
     src = _sqlite_ro_engine(path)
-    counts: Dict[str, int] = {}
+    counts: dict[str, int] = {}
     try:
         meta = MetaData()
         meta.reflect(bind=src)
@@ -231,7 +230,7 @@ def inspect_sqlite(path: str) -> Dict[str, int]:
     return counts
 
 
-def restore_from_sqlite_file(path: str) -> Dict[str, int]:
+def restore_from_sqlite_file(path: str) -> dict[str, int]:
     """کپی همه‌ی داده‌ها از یک فایل بکاپ SQLite به دیتابیس فعلی.
 
     داده‌های فعلی هر جدول پاک و با داده‌های بکاپ جایگزین می‌شوند. فقط
@@ -246,7 +245,7 @@ def restore_from_sqlite_file(path: str) -> Dict[str, int]:
     src_meta = MetaData()
     src_meta.reflect(bind=src_engine)
 
-    restored: Dict[str, int] = {}
+    restored: dict[str, int] = {}
     try:
         with engine.begin() as dst, src_engine.connect() as sc:
             if settings.DATABASE_URL.startswith("sqlite"):
@@ -263,7 +262,7 @@ def restore_from_sqlite_file(path: str) -> Dict[str, int]:
                     restored[table.name] = 0
                     continue
                 count = 0
-                batch: List[dict] = []
+                batch: list[dict] = []
                 for r in sc.execute(src_table.select()).mappings():
                     batch.append({k: r[k] for k in common})
                     if len(batch) >= 1000:

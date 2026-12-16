@@ -12,20 +12,23 @@ import math
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
-from aiogram.types import (CallbackQuery, InlineKeyboardButton,
-                           InlineKeyboardMarkup, Message)
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
-from app.keyboards.styled import DANGER, PRIMARY, SUCCESS, ikb
-
-from app.config import settings
 from app.database.db import get_session
 from app.database.models import Panel, Plan, Service, User
 from app.handlers.states import ServiceStates
-from app.keyboards.menus import (config_picker_kb, delivery_kb,
-                                 service_actions_kb, services_list_kb)
+from app.keyboards.menus import config_picker_kb, delivery_kb, service_actions_kb, services_list_kb
+from app.keyboards.styled import DANGER, PRIMARY, SUCCESS, ikb
 from app.services import discount, provisioning, repo, wallet
-from app.utils.helpers import (code_html, config_delivery_text, esc, human_bytes,
-                                jalali_or_iso, format_toman, mono, progress_bar)
+from app.utils.helpers import (
+    code_html,
+    config_delivery_text,
+    esc,
+    format_toman,
+    human_bytes,
+    jalali_or_iso,
+    progress_bar,
+)
 from app.utils.i18n import t
 from app.utils.premium_emoji import pemoji
 
@@ -188,8 +191,7 @@ async def _advance(message: Message, state: FSMContext, text: str,
 # ============ تست رایگان ============
 @router.callback_query(F.data == "menu:trial")
 async def free_trial(update):
-    from app.services.settings_store import (free_trial_enabled, free_trial_mb,
-                                              free_trial_hours, free_trial_max)
+    from app.services.settings_store import free_trial_enabled, free_trial_hours, free_trial_max, free_trial_mb
     is_cb = isinstance(update, CallbackQuery)
     tg_id = update.from_user.id
     lang = repo.get_lang(tg_id)
@@ -423,8 +425,7 @@ async def _rebuild_service_configs(sid: int):
     n_originals = 0
     try:
         from app.database.models import Panel
-        from app.panel.xui import (build_client_configs, fetch_sub_raw_configs,
-                                    make_client_from_panel)
+        from app.panel.xui import build_client_configs, fetch_sub_raw_configs, make_client_from_panel
         with get_session() as s:
             panel = s.query(Panel).filter_by(id=panel_id, is_active=True).first()
             if panel and uuid and email:
@@ -720,7 +721,7 @@ async def upgrade_menu(call: CallbackQuery):
     sid = int(call.data.split(":")[1])
     if not await _require_ownership(call, sid):
         return
-    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    from aiogram.types import InlineKeyboardMarkup
     with get_session() as s:
         svc = s.query(Service).filter_by(id=sid).first()
         if not svc:

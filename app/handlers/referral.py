@@ -9,10 +9,10 @@
 from __future__ import annotations
 
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery
 
 from app.keyboards.menus import referral_back_kb, referral_menu_kb
-from app.services import referral, repo, wallet
+from app.services import referral, repo
 from app.utils.helpers import expandable_quote
 from app.utils.i18n import t
 

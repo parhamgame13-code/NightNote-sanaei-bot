@@ -25,7 +25,6 @@ from __future__ import annotations
 import datetime as dt
 import secrets
 import string
-from typing import List, Optional
 
 import aiohttp
 from sqlalchemy import update
@@ -70,13 +69,13 @@ def _headers() -> dict:
     return h
 
 
-def parse_incoming_page(data) -> List[dict]:
+def parse_incoming_page(data) -> list[dict]:
     """parse پاسخ getTransactions toncenter به لیست واریزهای ورودی.
 
     هر آیتم: {ton, nano, comment, hash, lt, utime}. مبلغ با عدد صحیح
     نانوTON نگه داشته می‌شود تا مقایسه‌ی مبلغ دقیق و بدون خطای float باشد.
     """
-    out: List[dict] = []
+    out: list[dict] = []
     if not isinstance(data, dict) or not data.get("ok"):
         return out
     for tx in data.get("result") or []:
@@ -127,7 +126,7 @@ def is_strict_match(inc: dict, code: str, expected_nano: int,
 
 async def get_incoming(address: str, limit: int = 40,
                        max_pages: int = 25,
-                       min_utime: int = 0) -> List[dict]:
+                       min_utime: int = 0) -> list[dict]:
     """تراکنش‌های ورودی یک آدرس TON با صفحه‌بندی cursor (lt/hash).
 
     toncenter در هر درخواست حداکثر `limit` تراکنش می‌دهد؛ برای رسیدن به
@@ -139,7 +138,7 @@ async def get_incoming(address: str, limit: int = 40,
     base = settings.TON_API_BASE.rstrip("/")
     url = f"{base}/getTransactions"
     timeout = aiohttp.ClientTimeout(total=15)
-    out: List[dict] = []
+    out: list[dict] = []
     seen_hashes: set[str] = set()
     cursor_lt = ""
     cursor_hash = ""
@@ -176,7 +175,7 @@ async def get_incoming(address: str, limit: int = 40,
     return out
 
 
-async def verify_payment(tx_id: int) -> Optional[dict]:
+async def verify_payment(tx_id: int) -> dict | None:
     """بررسی یک تراکنش TON در انتظار و در صورت تطابق روی بلاکچین، تأیید و شارژ کیف‌پول."""
     with get_session() as s:
         tx = s.query(Transaction).filter_by(id=tx_id).first()
@@ -193,7 +192,7 @@ async def verify_payment(tx_id: int) -> Optional[dict]:
     min_utime = 0
     if created is not None:
         c = created if created.tzinfo else created.replace(
-            tzinfo=dt.timezone.utc)
+            tzinfo=dt.UTC)
         min_utime = int(c.timestamp()) - 300
 
     expected_nano = ton_to_nano(expected)
@@ -249,12 +248,12 @@ async def poll_pending(bot=None) -> int:
         rows = [(t.id, t.user_id, t.created_at) for t in pend]
         user_map = {u.id: u.tg_id for u in s.query(User).all()}
 
-    now = dt.datetime.now(dt.timezone.utc)
+    now = dt.datetime.now(dt.UTC)
     approved = 0
     for tid, uid, created in rows:
         c = created
         if c and c.tzinfo is None:
-            c = c.replace(tzinfo=dt.timezone.utc)
+            c = c.replace(tzinfo=dt.UTC)
         # انقضای پرداخت‌های خیلی قدیمی
         if c and (now - c).total_seconds() > settings.TON_PENDING_MAX_HOURS * 3600:
             with get_session() as s:

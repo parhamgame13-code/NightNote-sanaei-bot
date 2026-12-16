@@ -169,8 +169,8 @@ def days_until(d: dt.datetime | None) -> int:
     if not d:
         return 9999
     if d.tzinfo is None:
-        d = d.replace(tzinfo=dt.timezone.utc)
-    delta = d - dt.datetime.now(dt.timezone.utc)
+        d = d.replace(tzinfo=dt.UTC)
+    delta = d - dt.datetime.now(dt.UTC)
     return max(0, delta.days)
 
 

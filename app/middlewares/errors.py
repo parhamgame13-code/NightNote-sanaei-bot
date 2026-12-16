@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import logging
 import traceback
-from typing import Any, Awaitable, Callable, Dict
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 from aiogram import BaseMiddleware, Bot
 from aiogram.types import CallbackQuery, Message, TelegramObject
@@ -32,9 +33,9 @@ _COOLDOWN_SEC = 30
 class ErrorReportMiddleware(BaseMiddleware):
     async def __call__(
         self,
-        handler: Callable[[TelegramObject, Dict[str, Any]], Awaitable[Any]],
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
         event: TelegramObject,
-        data: Dict[str, Any],
+        data: dict[str, Any],
     ) -> Any:
         try:
             return await handler(event, data)
@@ -42,7 +43,7 @@ class ErrorReportMiddleware(BaseMiddleware):
             await self._handle(exc, event, data)
             return None
 
-    async def _handle(self, exc: Exception, event: TelegramObject, data: Dict[str, Any]) -> None:
+    async def _handle(self, exc: Exception, event: TelegramObject, data: dict[str, Any]) -> None:
         tb = traceback.format_exc()
         log.error("Unhandled error: %s\n%s", exc, tb)
 
@@ -63,7 +64,7 @@ class ErrorReportMiddleware(BaseMiddleware):
 
         await self._notify_admins(exc, tb, event, data)
 
-    async def _notify_admins(self, exc: Exception, tb: str, event: TelegramObject, data: Dict[str, Any]) -> None:
+    async def _notify_admins(self, exc: Exception, tb: str, event: TelegramObject, data: dict[str, Any]) -> None:
         import time
         key = f"{type(exc).__name__}:{str(exc)[:120]}"
         now = time.monotonic()

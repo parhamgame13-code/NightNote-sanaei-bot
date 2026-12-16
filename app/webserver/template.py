@@ -27,7 +27,6 @@ import json
 import math
 import re
 from html import escape
-from typing import Optional
 
 import qrcode
 
@@ -114,7 +113,7 @@ def _fmt_size(value_bytes: int) -> str:
     return f"{gb:.2f} GB"
 
 
-def _fmt_date(d: Optional[dt.datetime]) -> str:
+def _fmt_date(d: dt.datetime | None) -> str:
     if not d:
         return "نامحدود"
     return d.strftime("%Y-%m-%d %H:%M")
@@ -175,10 +174,10 @@ def _build_import_buttons_html(sub_url: str, brand: str, ui: dict) -> str:
 
 
 def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
-                     expire_at: Optional[dt.datetime], traffic: Optional[dict],
+                     expire_at: dt.datetime | None, traffic: dict | None,
                      configs_count: int, lang: str = "fa",
-                     history: Optional[list[dict]] = None,
-                     brand_color_hex: Optional[str] = None) -> str:
+                     history: list[dict] | None = None,
+                     brand_color_hex: str | None = None) -> str:
     if lang not in _UI_TEXT:
         lang = "fa"
     ui = _UI_TEXT[lang]
@@ -225,8 +224,8 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
         # نمی‌داره) اما مقداری که هنگام ساخت سرویس ذخیره شده، UTC بوده
         # (dt.datetime.now(dt.timezone.utc))؛ پس اگر tzinfo نداشت باید آن را
         # UTC در نظر بگیریم، نه ساعت محلی سرور.
-        exp_utc = expire_at if expire_at.tzinfo else expire_at.replace(tzinfo=dt.timezone.utc)
-        now_utc = dt.datetime.now(dt.timezone.utc)
+        exp_utc = expire_at if expire_at.tzinfo else expire_at.replace(tzinfo=dt.UTC)
+        now_utc = dt.datetime.now(dt.UTC)
         days_left_val = (exp_utc - now_utc).days
         days_left_str = f"{days_left_val} {'روز' if is_rtl else 'days'}" if days_left_val >= 0 else ("منقضی‌شده" if is_rtl else "Expired")
 

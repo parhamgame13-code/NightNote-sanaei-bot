@@ -18,7 +18,7 @@ import pytest  # noqa: E402
 from app.panel.xui import XUIClient, XUIError, make_client_from_panel  # noqa: E402
 from app.services import provisioning as prov  # noqa: E402
 
-UTC = dt.timezone.utc
+UTC = dt.UTC
 
 
 def run(coro):
@@ -236,8 +236,12 @@ def test_verify_ssl_defaults_true():
     assert XUIClient("https://x").verify_ssl is True
 
     class P:
-        base_url = "https://x"; username = ""; password = ""
-        sni = ""; token = ""; verify_ssl = None
+        base_url = "https://x"
+        username = ""
+        password = ""
+        sni = ""
+        token = ""
+        verify_ssl = None
     assert make_client_from_panel(P()).verify_ssl is True
     P.verify_ssl = False  # explicit per-panel opt-out
     assert make_client_from_panel(P()).verify_ssl is False

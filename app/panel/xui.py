@@ -40,14 +40,14 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 import random
 import re
-import json
 import secrets
 import time
 import uuid as uuidlib
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import aiohttp
 
@@ -81,7 +81,7 @@ def new_client_password() -> str:
 class XUIError(Exception):
     """خطای پنل. status=کد HTTP (اگر هست)، not_found=کلاینت روی پنل نیست."""
 
-    def __init__(self, message: str, status: Optional[int] = None,
+    def __init__(self, message: str, status: int | None = None,
                  not_found: bool = False):
         super().__init__(message)
         self.status = status
@@ -99,12 +99,12 @@ class XUIClient:
         # پیش‌فرض: بررسی گواهی SSL. فقط برای پنل self-signed به‌صورت صریح
         # (تنظیم همان پنل یا PANEL_VERIFY_SSL=0) خاموش شود.
         self.verify_ssl = bool(verify_ssl)
-        self._cookie: Optional[str] = None
-        self._csrf: Optional[str] = None
-        self._sub_base: Optional[str] = None
+        self._cookie: str | None = None
+        self._csrf: str | None = None
+        self._sub_base: str | None = None
         # یک ClientSession برای کل عمر این کلاینت نگه‌داری و بازاستفاده می‌شود
         # (به‌جای ساخت session جدید در هر درخواست).
-        self._session: Optional[aiohttp.ClientSession] = None
+        self._session: aiohttp.ClientSession | None = None
 
     # ---------- احراز هویت ----------
     async def _fetch_csrf(self, session: aiohttp.ClientSession):
@@ -116,7 +116,7 @@ class XUIClient:
         m = re.search(r'name="csrf-token" content="([^"]+)"', html)
         return (m.group(1) if m else None), cookie
 
-    async def get_openapi_version(self) -> Optional[str]:
+    async def get_openapi_version(self) -> str | None:
         """بررسی سریع در دسترس‌بودن پنل از روی اسپک رسمی OpenAPI (بدون نیاز به لاگین).
 
         این مسیر (GET /panel/api/openapi.json) توسط خود 3x-ui v3.3+ مستند و سرو می‌شود؛
@@ -175,7 +175,7 @@ class XUIClient:
         new_csrf, _ = await self._fetch_csrf(session)
         self._csrf = new_csrf or csrf
 
-    def _headers(self) -> Dict[str, str]:
+    def _headers(self) -> dict[str, str]:
         h = {"Accept": "application/json, text/plain, */*", "User-Agent": UA,
              "Referer": f"{self.base_url}/"}
         if self.token:
@@ -202,14 +202,14 @@ class XUIClient:
             await self._session.close()
         self._session = None
 
-    async def __aenter__(self) -> "XUIClient":
+    async def __aenter__(self) -> XUIClient:
         return self
 
     async def __aexit__(self, *exc) -> None:
         await self.close()
 
     async def _request(self, method: str, path: str, allow_404: bool = False,
-                       allow_failure: bool = False, **kw) -> Dict[str, Any]:
+                       allow_failure: bool = False, **kw) -> dict[str, Any]:
         """درخواست به پنل. هر پاسخ غیر 2xx، بدنه‌ی خراب، یا success:false
         خطای XUIError می‌دهد — مگر allow_failure/allow_404 صریح (فقط خواندنی‌ها
         مثل ترافیک که «نبودن کلاینت» برایشان حالت عادی است). هیچ عملیات
@@ -258,7 +258,7 @@ class XUIClient:
         except Exception:
             return False
 
-    async def list_inbounds(self) -> List[Dict[str, Any]]:
+    async def list_inbounds(self) -> list[dict[str, Any]]:
         data = await self._request("GET", "/panel/api/inbounds/list")
         obj = data.get("obj")
         if obj is None:
@@ -269,7 +269,7 @@ class XUIClient:
 
     # ---------- پارس inbound / کلاینت موجود ----------
     @staticmethod
-    def _json_obj(raw: Any) -> Dict[str, Any]:
+    def _json_obj(raw: Any) -> dict[str, Any]:
         if isinstance(raw, dict):
             return raw
         if isinstance(raw, (str, bytes, bytearray)) and raw:
@@ -281,7 +281,7 @@ class XUIClient:
         return {}
 
     @classmethod
-    def _inbound_clients(cls, ib: Dict[str, Any]) -> List[Dict[str, Any]]:
+    def _inbound_clients(cls, ib: dict[str, Any]) -> list[dict[str, Any]]:
         clients = cls._json_obj(ib.get("settings")).get("clients") or []
         return [c for c in clients if isinstance(c, dict)]
 
@@ -297,7 +297,7 @@ class XUIClient:
         return found
 
     @classmethod
-    def _vision_ok(cls, ib: Dict[str, Any]) -> bool:
+    def _vision_ok(cls, ib: dict[str, Any]) -> bool:
         """flow=xtls-rprx-vision فقط برای vless روی tcp با tls/reality معتبر است."""
         if str(ib.get("protocol") or "").lower() != "vless":
             return False
@@ -307,7 +307,7 @@ class XUIClient:
         return network in ("tcp", "raw") and security in ("tls", "reality")
 
     @classmethod
-    def _flow_for(cls, inbounds, inbound_ids, requested: Optional[str]) -> str:
+    def _flow_for(cls, inbounds, inbound_ids, requested: str | None) -> str:
         """flow نهایی: vision فقط وقتی همه‌ی inboundهای هدف آن را پشتیبانی کنند؛
         در غیر این صورت خالی (trojan/ss/vmess/ws/grpc/... با vision خراب می‌شوند)."""
         if requested is not None and requested != "xtls-rprx-vision":
@@ -366,16 +366,16 @@ class XUIClient:
         email: str,
         total_gb: int = 0,
         expire_days: int = 0,
-        flow: Optional[str] = "xtls-rprx-vision",
-        total_mb: Optional[int] = None,
-        expire_hours: Optional[float] = None,
+        flow: str | None = "xtls-rprx-vision",
+        total_mb: int | None = None,
+        expire_hours: float | None = None,
         limit_ip: int = 0,
-        extra_inbound_ids: Optional[List[int]] = None,
-        client_uuid: Optional[str] = None,
-        sub_id: Optional[str] = None,
-        password: Optional[str] = None,
-        expire_at_ms: Optional[int] = None,
-    ) -> Dict[str, Any]:
+        extra_inbound_ids: list[int] | None = None,
+        client_uuid: str | None = None,
+        sub_id: str | None = None,
+        password: str | None = None,
+        expire_at_ms: int | None = None,
+    ) -> dict[str, Any]:
         """ساخت کلاینت جدید روی inbound مشخص.
         total_gb=0 یعنی نامحدود، expire_days=0 یعنی بدون انقضا.
         برای تست رایگان می‌توان total_mb و expire_hours را داد (اولویت بالاتر).
@@ -405,12 +405,12 @@ class XUIClient:
                 "expiry_ms": expiry_ms, "subId": client["subId"],
                 "password": client["password"]}
 
-    async def _post_client_update(self, email: str, client: Dict[str, Any],
+    async def _post_client_update(self, email: str, client: dict[str, Any],
                                   attach_inbound_ids=None) -> None:
         """POST clients/update/{email}. inboundIds فقط وقتی فرستاده می‌شود که
         واقعاً لازم باشد کلاینت به inboundای وصل شود — فرستادن همیشگی‌اش ممکن
         است روی پنل جدید کلاینت را از inboundهای دیگر جدا کند."""
-        body: Dict[str, Any] = {"client": client}
+        body: dict[str, Any] = {"client": client}
         if attach_inbound_ids:
             body["inboundIds"] = [int(i) for i in attach_inbound_ids]
         await self._request("POST", f"/panel/api/clients/update/{email}", json=body)
@@ -425,13 +425,13 @@ class XUIClient:
         inbound_id: int,
         client_uuid: str,
         email: str,
-        total_gb: Optional[int] = None,
-        expire_days: Optional[int] = None,
-        enable: Optional[bool] = True,
-        flow: Optional[str] = None,
-        limit_ip: Optional[int] = None,
-        extra_inbound_ids: Optional[List[int]] = None,
-        expire_at_ms: Optional[int] = None,
+        total_gb: int | None = None,
+        expire_days: int | None = None,
+        enable: bool | None = True,
+        flow: str | None = None,
+        limit_ip: int | None = None,
+        extra_inbound_ids: list[int] | None = None,
+        expire_at_ms: int | None = None,
     ) -> bool:
         """آپدیت read-modify-write: کلاینت فعلی از پنل خوانده می‌شود و فقط
         فیلدهای داده‌شده عوض می‌شوند؛ بقیه (subId/password/flow/totalGB/
@@ -474,7 +474,7 @@ class XUIClient:
                                        attach_inbound_ids=extra_inbound_ids)
         return True
 
-    async def find_client_anywhere(self, email: str) -> Optional[Dict[str, Any]]:
+    async def find_client_anywhere(self, email: str) -> dict[str, Any] | None:
         """کلاینتی با این email را در همه‌ی inboundهای پنل جست‌وجو می‌کند و اولین
         نمونه‌ی پیداشده را برمی‌گرداند (سازگار با کدهای قدیمی). اگر کلاینت روی چند
         inbound هم‌زمان باشد (مثلاً دستی به چند inbound اضافه شده)، برای دیدن همه‌ی
@@ -482,14 +482,14 @@ class XUIClient:
         matches = await self.find_client_everywhere(email)
         return matches[0] if matches else None
 
-    async def find_client_everywhere(self, email: str) -> List[Dict[str, Any]]:
+    async def find_client_everywhere(self, email: str) -> list[dict[str, Any]]:
         """کلاینتی با این email را در همه‌ی inboundهای پنل جست‌وجو می‌کند و
         **همه‌ی** نمونه‌های پیداشده را برمی‌گرداند (نه فقط اولی) — چون یک کلاینت
         می‌تواند هم‌زمان روی چند inbound باشد (مثلاً یکی از طریق بات ساخته شده و
         بعداً دستی از پنل به inbound دیگری هم اضافه شده). برای عیب‌یابی دقیق
         (مثلاً چرا تغییرات یک inbound خاص توی ساب دیده نمی‌شود)."""
         inbounds = await self.list_inbounds()
-        found: List[Dict[str, Any]] = []
+        found: list[dict[str, Any]] = []
         for ib in inbounds:
             raw_settings = ib.get("settings")
             if isinstance(raw_settings, dict):
@@ -552,7 +552,7 @@ class XUIClient:
                                 "api_success": False, "api_msg": str(e)})
         return canonical, matches
 
-    async def fix_client_sub_id_verbose(self, inbound_id: int, email: str) -> Dict[str, Any]:
+    async def fix_client_sub_id_verbose(self, inbound_id: int, email: str) -> dict[str, Any]:
         """نسخه‌ی پرحرفِ fix_client_sub_id — برای عیب‌یابی. subId همه‌ی
         نمونه‌ها را یکدست می‌کند (نگاه کنید به _unify_sub_id) و نتیجه‌ی
         هرکدام را در "matches" برمی‌گرداند."""
@@ -572,7 +572,7 @@ class XUIClient:
             return False
         return all(m.get("already_ok") or m.get("api_success") for m in matches)
 
-    async def get_client_traffic(self, email: str) -> Optional[Dict[str, Any]]:
+    async def get_client_traffic(self, email: str) -> dict[str, Any] | None:
         # طبق مستندات زنده‌ی پنل: GET /panel/api/clients/traffic/{email}
         # (نه /panel/api/clients/get/{email} که یک entity متفاوت -بدون تضمین شامل
         # ترافیک- برمی‌گرداند، و نه /panel/api/inbounds/getClientTraffics که اصلاً
@@ -592,7 +592,7 @@ class XUIClient:
         enable = obj.get("enable")
         return {"up": up, "down": down, "total": total, "enable": enable}
 
-    async def get_all_clients(self, inbound_id: int) -> List[Dict[str, Any]]:
+    async def get_all_clients(self, inbound_id: int) -> list[dict[str, Any]]:
         """همه‌ی کلاینت‌های یک inbound را برمی‌گرداند — چه از طریق بات ساخته شده باشند
         چه دستی توی پنل (برای Sync/Import کلاینت‌های قدیمی).
         هر آیتم: {uuid, email, total_gb_bytes, expiry_ms, enable, up, down}"""
@@ -639,7 +639,7 @@ class XUIClient:
 
     async def set_client_enable(
         self, inbound_id: int, client_uuid: str, email: str,
-        total_gb: Optional[int] = None, expire_days: Optional[int] = None,
+        total_gb: int | None = None, expire_days: int | None = None,
         enable: bool = True
     ) -> bool:
         """فقط enable را عوض می‌کند (read-modify-write روی کلاینت فعلی پنل)؛
@@ -695,7 +695,7 @@ class XUIClient:
         return self._sub_base
 
     async def build_sub_link(self, inbound_id: int, client_uuid: str, email: str,
-                             sub_id: Optional[str] = None) -> str:
+                             sub_id: str | None = None) -> str:
         """لینک Subscription کاربر (همه‌ی کانفیگ‌ها را یکجا می‌دهد).
         subId دیگر برابر email نیست: اگر sub_id داده نشود، subId واقعی از
         روی پنل خوانده می‌شود (کلاینت‌های قدیمی: همان email) و فقط در نبودش
@@ -735,7 +735,7 @@ def make_client_from_panel(panel) -> XUIClient:
 # ══════════════════════════════════════════════════════════════════════
 # کانفیگ تکی کلاینت (vless/vmess/trojan/ss) + جایگزینی آی‌پی تمیز پشت کلادفلر
 # ══════════════════════════════════════════════════════════════════════
-async def fetch_sub_raw_debug(sub_link: str, verify_ssl: bool = True) -> Dict[str, Any]:
+async def fetch_sub_raw_debug(sub_link: str, verify_ssl: bool = True) -> dict[str, Any]:
     """مثل fetch_sub_raw_configs، ولی به‌جای بلعیدن خطا/جزئیات، وضعیت خام
     HTTP را برمی‌گرداند — برای عیب‌یابی دستی وقتی معلوم نیست چرا لینک ساب
     خالی برمی‌گردد (404؟ صفحه‌ی خطا؟ خالی؟ اتصال رد شد؟)."""
@@ -757,7 +757,7 @@ async def fetch_sub_raw_debug(sub_link: str, verify_ssl: bool = True) -> Dict[st
         return {"ok": False, "error": str(e)}
 
 
-async def fetch_sub_raw_configs(sub_link: str, verify_ssl: bool = True) -> List[str]:
+async def fetch_sub_raw_configs(sub_link: str, verify_ssl: bool = True) -> list[str]:
     """محتوای لینک Subscription را می‌گیرد و لیست کانفیگ‌های خام (هر خط یک لینک) را برمی‌گرداند.
 
     خروجی معمول این لینک، یک متن base64 شده است که پس از دیکد، خط‌به‌خط
@@ -824,7 +824,7 @@ def get_remark(link: str) -> str:
 # ادمین دستی تایپ کرده (مثل "Note01_German" یا "Note01_Netherland" — بدون s)
 # را با یک substring ساده تشخیص بدهد؛ سخت‌گیری بیش‌ازحد روی املای دقیق باعث
 # می‌شود remarkهای واقعی (که همیشه دستوری کامل نیستند) تشخیص داده نشوند.
-_LOCATION_MARKERS: List[tuple] = [
+_LOCATION_MARKERS: list[tuple] = [
     (("german", "deutschland", "frankfurt", "🇩🇪"), "🇩🇪 Germany"),
     (("netherland", "holland", "amsterdam", "🇳🇱"), "🇳🇱 Netherlands"),
     (("finland", "finn", "helsinki", "🇫🇮"), "🇫🇮 Finland"),
@@ -842,7 +842,7 @@ _LOCATION_MARKERS: List[tuple] = [
 ]
 
 
-def detect_location_label(remark: str) -> Optional[str]:
+def detect_location_label(remark: str) -> str | None:
     """از روی متن remark یک inbound (همان‌طور که ادمین داخل پنل 3x-ui نوشته)
     لیبل لوکیشن (با پرچم) را حدس می‌زند. اگر چیزی تشخیص داده نشد None
     برمی‌گرداند — fail-soft، هیچ‌وقت خطا نمی‌دهد."""
@@ -868,7 +868,7 @@ def detect_location_label(remark: str) -> Optional[str]:
     return None
 
 
-def pick_clean_ip(clean_ips: str) -> Optional[str]:
+def pick_clean_ip(clean_ips: str) -> str | None:
     """یکی از آی‌پی‌های تمیز ثبت‌شده (هرکدام در یک خط) را به‌صورت تصادفی انتخاب می‌کند.
 
     (نگه‌داشته‌شده برای سازگاری با کدهای قدیمی؛ برای چند-آی‌پی از pick_clean_ips استفاده کنید.)
@@ -877,7 +877,7 @@ def pick_clean_ip(clean_ips: str) -> Optional[str]:
     return random.choice(ips) if ips else None
 
 
-def pick_clean_ips(clean_ips: str, count: int) -> List[str]:
+def pick_clean_ips(clean_ips: str, count: int) -> list[str]:
     """تا `count` آی‌پی تمیز یکتا (بدون تکرار) از لیست ثبت‌شده انتخاب می‌کند.
 
     اگر تعداد آی‌پی‌های موجود کمتر از count باشد، همه‌ی آی‌پی‌های موجود (بدون تکرار
@@ -971,9 +971,9 @@ def set_remark(link: str, name: str) -> str:
         return link
 
 
-async def build_client_configs(panel, sub_link: str, clean_count: Optional[int] = None,
-                                display_name: Optional[str] = None,
-                                use_healthcheck: bool = True) -> List[str]:
+async def build_client_configs(panel, sub_link: str, clean_count: int | None = None,
+                                display_name: str | None = None,
+                                use_healthcheck: bool = True) -> list[str]:
     """کانفیگ‌های خام کلاینت را از روی لینک ساب می‌سازد. اگر پنل پشت کلادفلر باشد
     (panel.is_cf)، علاوه بر کانفیگ‌های اصلی (پشت CF)، به تعداد clean_count نسخه‌ی
     جداگانه با آی‌پی‌های تمیز پنل هم اضافه می‌شود (نه جایگزین؛ اضافه).
@@ -1008,7 +1008,7 @@ async def build_client_configs(panel, sub_link: str, clean_count: Optional[int] 
         distinct = {loc for loc in detected_locations if loc}
         multi_location = len(distinct) > 1
         new_configs = []
-        for cfg, loc in zip(configs, detected_locations):
+        for cfg, loc in zip(configs, detected_locations, strict=False):
             final_name = f"{display_name} {loc}" if (multi_location and loc) else display_name
             new_configs.append(set_remark(cfg, final_name))
         configs = new_configs
@@ -1021,7 +1021,7 @@ async def build_client_configs(panel, sub_link: str, clean_count: Optional[int] 
                 clean_count = 5
         raw_ips = [ln.strip() for ln in (getattr(panel, "clean_ips", "") or "").splitlines() if ln.strip()]
         raw_ips = list(dict.fromkeys(raw_ips))  # حذف تکراری، حفظ ترتیب
-        ips: List[str] = []
+        ips: list[str] = []
         healthcheck_on = use_healthcheck
         if healthcheck_on:
             try:
@@ -1043,7 +1043,7 @@ async def build_client_configs(panel, sub_link: str, clean_count: Optional[int] 
             # روشن بود و هیچ IP سالمی پیدا نشد، IP مرده تحویل نمی‌دهیم.
             ips = pick_clean_ips(getattr(panel, "clean_ips", "") or "", clean_count)
         if ips:
-            extra: List[str] = []
+            extra: list[str] = []
             for idx, ip in enumerate(ips, start=1):
                 for cfg in configs:
                     swapped = swap_config_host(cfg, ip)

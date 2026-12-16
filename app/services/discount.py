@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import datetime as dt
 import math
-from typing import Optional
 
 from sqlalchemy import func
 
@@ -29,7 +28,7 @@ def clamp_percent(percent) -> int:
     return max(0, min(100, int(value)))
 
 
-def _usable_dict(dc, now: dt.datetime) -> Optional[dict]:
+def _usable_dict(dc, now: dt.datetime) -> dict | None:
     if not dc or not dc.is_active:
         return None
     if dc.max_uses and (dc.used or 0) >= dc.max_uses:
@@ -37,13 +36,13 @@ def _usable_dict(dc, now: dt.datetime) -> Optional[dict]:
     if dc.expire_at:
         exp = dc.expire_at
         if exp.tzinfo is None:
-            exp = exp.replace(tzinfo=dt.timezone.utc)
+            exp = exp.replace(tzinfo=dt.UTC)
         if exp < now:
             return None
     return {"id": dc.id, "code": dc.code, "percent": clamp_percent(dc.percent)}
 
 
-def validate(code: str) -> Optional[dict]:
+def validate(code: str) -> dict | None:
     """اگر کد معتبر و قابل‌استفاده باشد، {id, code, percent} برمی‌گرداند؛ وگرنه None.
 
     تطابق دقیق و بدون حساسیت به بزرگی/کوچکی حروف است؛ کاراکترهای wildcard
@@ -53,7 +52,7 @@ def validate(code: str) -> Optional[dict]:
     code = (code or "").strip()
     if not code:
         return None
-    now = dt.datetime.now(dt.timezone.utc)
+    now = dt.datetime.now(dt.UTC)
     with get_session() as s:
         dc = (s.query(DiscountCode)
               .filter(func.lower(DiscountCode.code) == code.lower())
@@ -61,7 +60,7 @@ def validate(code: str) -> Optional[dict]:
         return _usable_dict(dc, now)
 
 
-def get_valid_by_id(code_id: int) -> Optional[dict]:
+def get_valid_by_id(code_id: int) -> dict | None:
     """بازخوانی تازه‌ی کد با آی‌دی در لحظه‌ی نهایی‌سازی خرید.
 
     درصد ذخیره‌شده در FSM ممکن است قدیمی باشد (ادمین درصد را عوض کرده یا کد
@@ -71,7 +70,7 @@ def get_valid_by_id(code_id: int) -> Optional[dict]:
         code_id = int(code_id)
     except (TypeError, ValueError):
         return None
-    now = dt.datetime.now(dt.timezone.utc)
+    now = dt.datetime.now(dt.UTC)
     with get_session() as s:
         dc = s.query(DiscountCode).filter_by(id=code_id).first()
         return _usable_dict(dc, now)
@@ -101,7 +100,7 @@ def try_consume(code_id: int) -> bool:
     """
     from sqlalchemy import func, update
 
-    now = dt.datetime.now(dt.timezone.utc)
+    now = dt.datetime.now(dt.UTC)
     with get_session() as s:
         dc = s.query(DiscountCode).filter_by(id=code_id).first()
         if not dc or not dc.is_active:
@@ -109,7 +108,7 @@ def try_consume(code_id: int) -> bool:
         if dc.expire_at:
             exp = dc.expire_at
             if exp.tzinfo is None:
-                exp = exp.replace(tzinfo=dt.timezone.utc)
+                exp = exp.replace(tzinfo=dt.UTC)
             if exp < now:
                 return False
 

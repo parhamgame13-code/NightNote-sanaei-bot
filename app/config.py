@@ -11,7 +11,6 @@ from __future__ import annotations
 import math
 import os
 from functools import lru_cache
-from typing import List
 
 from dotenv import load_dotenv
 
@@ -35,7 +34,7 @@ def _float_env(name: str, default: float) -> float:
     return val if math.isfinite(val) else default
 
 
-def _ids(raw: str) -> List[int]:
+def _ids(raw: str) -> list[int]:
     out = []
     for part in (raw or "").replace(" ", "").split(","):
         if part.isdigit():
@@ -46,7 +45,7 @@ def _ids(raw: str) -> List[int]:
 class Settings:
     # Telegram
     BOT_TOKEN: str = os.getenv("BOT_TOKEN", "")
-    ADMIN_IDS: List[int] = _ids(os.getenv("ADMIN_IDS", ""))
+    ADMIN_IDS: list[int] = _ids(os.getenv("ADMIN_IDS", ""))
 
     # Database
     DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///data/bot.db")
@@ -150,7 +149,7 @@ class Settings:
 
 
 @lru_cache
-def get_settings() -> "Settings":
+def get_settings() -> Settings:
     s = Settings()
     return s
 

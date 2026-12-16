@@ -12,7 +12,6 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import time
 
 # ── dummy env BEFORE importing app modules ──
 _TMP = tempfile.mkdtemp(prefix="b34-tests-")
@@ -29,16 +28,11 @@ from app.database.db import get_session, init_db  # noqa: E402
 from app.database.models import Transaction, User  # noqa: E402
 from app.handlers import admin as admin_handlers  # noqa: E402
 from app.handlers import payments  # noqa: E402
-from app.keyboards.menus import (categories_kb, category_callback_data,  # noqa: E402
-                                 resolve_category_callback)
-from app.middlewares.guard import (ForceJoinMiddleware,  # noqa: E402
-                                   member_status_joined,
-                                   not_joined_channels,
-                                   valid_force_channels)
+from app.keyboards.menus import categories_kb, category_callback_data, resolve_category_callback  # noqa: E402
+from app.middlewares.guard import ForceJoinMiddleware, member_status_joined, not_joined_channels, valid_force_channels  # noqa: E402
 from app.services import ton  # noqa: E402
 from app.utils import premium_emoji  # noqa: E402
-from app.utils.crypto import (DecryptionError, EncryptionKeyError,  # noqa: E402
-                              decrypt_str, encrypt_str, load_fernet)
+from app.utils.crypto import DecryptionError, EncryptionKeyError, decrypt_str, encrypt_str, load_fernet  # noqa: E402
 from app.utils.helpers import parse_amount, parse_int_in_range  # noqa: E402
 from app.utils.i18n import _safe_format, normalize_lang  # noqa: E402
 
@@ -296,7 +290,7 @@ def _make_message(text="hello", user_id=USER_ID):
     from aiogram.types import Chat, Message
     from aiogram.types import User as TgUser
     return Message(
-        message_id=1, date=dt.datetime.now(dt.timezone.utc),
+        message_id=1, date=dt.datetime.now(dt.UTC),
         chat=Chat(id=user_id, type="private"),
         from_user=TgUser(id=user_id, is_bot=False, first_name="x"),
         text=text)

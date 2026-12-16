@@ -10,8 +10,7 @@ from __future__ import annotations
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
-from aiogram.types import (CallbackQuery, InlineKeyboardButton,
-                           InlineKeyboardMarkup, Message)
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from app.handlers.states import ChargeStates
 from app.keyboards.menus import cancel_only_kb, wallet_page_kb
@@ -138,7 +137,7 @@ async def wallet_purchases_cb(call: CallbackQuery):
     title = "🛒 <b>تاریخچه خریدها</b>\n" if lang == "fa" else "🛒 <b>Purchase History</b>\n"
     lines = [title]
     total = 0.0
-    for kind, amount, status, desc, created in rows:
+    for kind, amount, _status, desc, created in rows:
         date = created.strftime("%Y-%m-%d") if created else "—"
         amt = abs(amount or 0)
         total += amt

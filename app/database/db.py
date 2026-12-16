@@ -15,7 +15,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.config import settings
-from app.database.models import Base, BotText, Setting
+from app.database.models import Base, Setting
 
 if settings.DATABASE_URL.startswith("sqlite"):
     os.makedirs("data", exist_ok=True)
@@ -203,6 +203,7 @@ def _create_unique_index_if_missing(table: str, name: str,
 def _backfill_sub_tokens() -> None:
     """به سرویس‌های قدیمی که sub_token ندارند، یک توکن یکتا و تصادفی می‌دهد."""
     import secrets
+
     from app.database.models import Service
     with get_session() as s:
         rows = s.query(Service).filter(
