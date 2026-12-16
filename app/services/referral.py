@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from typing import List, Optional, Tuple
 
 from app.database.db import get_session, get_setting
@@ -39,17 +40,18 @@ DEFAULT_MILESTONE_DAYS = 30  # مدت سرویس نامحدود پاداش پل�
 
 def _int_setting(key: str, default: int) -> int:
     try:
-        return int(float(get_setting(key, str(default))))
+        value = float(get_setting(key, str(default)))
     except Exception:
         return default
+    return int(value) if math.isfinite(value) else default
 
 
 def welcome_gb() -> int:
-    return _int_setting("referral_welcome_gb", DEFAULT_WELCOME_GB)
+    return max(0, _int_setting("referral_welcome_gb", DEFAULT_WELCOME_GB))
 
 
 def per_referral_gb() -> int:
-    return _int_setting("referral_per_referral_gb", DEFAULT_PER_REFERRAL_GB)
+    return max(0, _int_setting("referral_per_referral_gb", DEFAULT_PER_REFERRAL_GB))
 
 
 def milestone_size() -> int:
@@ -58,7 +60,7 @@ def milestone_size() -> int:
 
 def milestone_days() -> int:
     """مدت (روز) سرویس نامحدود رایگانی که به‌عنوان پاداش پلکانی صادر می‌شود."""
-    return max(1, _int_setting("referral_milestone_days", DEFAULT_MILESTONE_DAYS))
+    return min(3650, max(1, _int_setting("referral_milestone_days", DEFAULT_MILESTONE_DAYS)))
 
 
 async def _is_member_all(bot, user_id: int) -> bool:
@@ -80,6 +82,37 @@ async def _is_member_all(bot, user_id: int) -> bool:
     return True
 
 
+def _claim_flag(tg_id: int, column) -> bool:
+    """پرچم «پاداش داده شد» را اتمیک از False/NULL به True می‌برد.
+
+    فقط یک فراخوانی هم‌زمان rowcount=1 می‌گیرد و حق پرداخت پیدا می‌کند؛
+    بقیه False می‌گیرند. این جلوی پرداخت دوباره در race (مثلاً دو /start
+    هم‌زمان یا دابل‌کلیک) را می‌گیرد.
+    """
+    from sqlalchemy import or_, update
+
+    with get_session() as s:
+        res = s.execute(
+            update(User)
+            .where(User.tg_id == tg_id,
+                   or_(column.is_(False), column.is_(None)))
+            .values({column.key: True})
+        )
+        return (res.rowcount or 0) > 0
+
+
+def _release_flag(tg_id: int, column) -> None:
+    """برگرداندن پرچم claim وقتی پرداخت بعد از claim شکست خورد."""
+    from sqlalchemy import update
+
+    with get_session() as s:
+        s.execute(
+            update(User)
+            .where(User.tg_id == tg_id, column.is_(True))
+            .values({column.key: False})
+        )
+
+
 # ============ ۱) هدیه‌ی خوش‌آمد ============
 def grant_welcome_gb(tg_id: int) -> int:
     """افزودن هدیه‌ی خوش‌آمد (۱ گیگ) به کاربر تازه‌ساخته‌شده، فقط یک‌بار.
@@ -89,12 +122,11 @@ def grant_welcome_gb(tg_id: int) -> int:
     gb = welcome_gb()
     if gb <= 0:
         return 0
-    with get_session() as s:
-        u = s.query(User).filter_by(tg_id=tg_id).first()
-        if not u or u.welcome_gb_granted:
-            return 0
-        u.welcome_gb_granted = True
-    wallet.add_free_gb(tg_id, gb, description="هدیه‌ی خوش‌آمد")
+    if not _claim_flag(tg_id, User.welcome_gb_granted):
+        return 0
+    if not wallet.add_free_gb(tg_id, gb, description="هدیه‌ی خوش‌آمد"):
+        _release_flag(tg_id, User.welcome_gb_granted)
+        return 0
     return gb
 
 
@@ -111,6 +143,8 @@ async def grant_referral_signup_gb(bot, new_user_tg_id: int) -> Optional[Tuple[i
         nu = s.query(User).filter_by(tg_id=new_user_tg_id).first()
         if not nu or not nu.referrer_id or nu.referral_signup_gb_granted:
             return None
+        if nu.referrer_id == new_user_tg_id:
+            return None  # خودرفرالی پاداش ندارد
         referrer_tg = nu.referrer_id
         ref = s.query(User).filter_by(tg_id=referrer_tg).first()
         if not ref:
@@ -118,26 +152,30 @@ async def grant_referral_signup_gb(bot, new_user_tg_id: int) -> Optional[Tuple[i
     # تأیید عضویت کانالِ زیرمجموعه‌ی جدید (شرط لازم این پاداش)
     if not await _is_member_all(bot, new_user_tg_id):
         return None
-    # علامت‌گذاری اتمیک تا از پرداخت دوباره جلوگیری شود
-    with get_session() as s:
-        nu = s.query(User).filter_by(tg_id=new_user_tg_id).first()
-        if not nu or nu.referral_signup_gb_granted:
-            return None
-        nu.referral_signup_gb_granted = True
-        referrer_tg = nu.referrer_id
-    wallet.add_free_gb(referrer_tg, gb, description=f"پاداش رفرال (زیرمجموعه {new_user_tg_id})")
+    # claim اتمیک: فقط یک فراخوانی هم‌زمان حق پرداخت پیدا می‌کند
+    if not _claim_flag(new_user_tg_id, User.referral_signup_gb_granted):
+        return None
+    if not wallet.add_free_gb(referrer_tg, gb,
+                              description=f"پاداش رفرال (زیرمجموعه {new_user_tg_id})"):
+        _release_flag(new_user_tg_id, User.referral_signup_gb_granted)
+        return None
     return (referrer_tg, gb)
 
 
 # ============ ۳) پاداش پلکانی (سرویس نامحدود رایگان هر ۵ نفر واجد شرط) ============
 def record_purchase_total(tg_id: int, amount: float) -> None:
     """افزودن مبلغ خرید به مجموع خرید کاربر (برای ارزیابی آستانه‌ی واجد شرط پلکانی)."""
-    if amount <= 0:
+    if not wallet.is_valid_positive_amount(amount):
         return
+    from sqlalchemy import func, update
+
     with get_session() as s:
-        u = s.query(User).filter_by(tg_id=tg_id).first()
-        if u:
-            u.total_purchased = (u.total_purchased or 0) + amount
+        s.execute(
+            update(User)
+            .where(User.tg_id == tg_id)
+            .values(total_purchased=func.coalesce(User.total_purchased, 0)
+                    + float(amount))
+        )
 
 
 async def evaluate_milestone_after_purchase(bot, buyer_tg_id: int,
@@ -157,16 +195,16 @@ async def evaluate_milestone_after_purchase(bot, buyer_tg_id: int,
         buyer = s.query(User).filter_by(tg_id=buyer_tg_id).first()
         if not buyer or not buyer.referrer_id:
             return []
+        if buyer.referrer_id == buyer_tg_id:
+            return []  # خودرفرالی واجد شرط پلکانی نمی‌شود
         already_qualified = bool(buyer.referral_qualified)
         total_purchased = buyer.total_purchased or 0
         referrer_tg = buyer.referrer_id
 
     # واجدشرط‌شدن فقط با داشتن حداقل یک خرید (بدون حداقل مبلغ، بدون شرط عضویت کانال)
     if not already_qualified and total_purchased > 0:
-        with get_session() as s:
-            b = s.query(User).filter_by(tg_id=buyer_tg_id).first()
-            if b and not b.referral_qualified:
-                b.referral_qualified = True
+        # claim اتمیک واجدشرط‌شدن (فقط یک‌بار به‌ازای هر زیرمجموعه)
+        _claim_flag(buyer_tg_id, User.referral_qualified)
         already_qualified = True
 
     if not already_qualified:
@@ -183,38 +221,55 @@ async def _issue_due_milestone_rewards(bot, referrer_tg: int) -> List[dict]:
     خروجی: لیست دیکشنری‌های نتیجه‌ی create_reward_service (شامل sub_link و ...)
     برای هر سرویسِ تازه‌صادرشده.
     """
-    with get_session() as s:
-        ref = s.query(User).filter_by(tg_id=referrer_tg).first()
-        if not ref:
-            return []
-        qualified = (s.query(User)
-                     .filter(User.referrer_id == referrer_tg,
-                             User.referral_qualified.is_(True))
-                     .count())
-        issued = ref.referral_rewards_issued or 0
-
     size = milestone_size()
-    due = qualified // size
-    new_rewards = max(0, due - issued)
-    if new_rewards <= 0:
-        return []
-
     days = milestone_days()
     granted: List[dict] = []
     # ایمپورت تأخیری برای جلوگیری از هرگونه وابستگی حلقوی احتمالی
     from app.services.provisioning import create_reward_service
+    from sqlalchemy import func, update
 
-    for _ in range(new_rewards):
+    while True:
+        with get_session() as s:
+            ref = s.query(User).filter_by(tg_id=referrer_tg).first()
+            if not ref:
+                return granted
+            qualified = (s.query(User)
+                         .filter(User.referrer_id == referrer_tg,
+                                 User.referral_qualified.is_(True))
+                         .count())
+            issued = ref.referral_rewards_issued or 0
+        if qualified // size <= issued:
+            return granted
+
+        # claim اتمیک قبل از ساخت سرویس: شمارنده فقط اگر هنوز همان مقدار
+        # خوانده‌شده باشد +1 می‌شود (CAS). دو ارزیابی هم‌زمان نمی‌توانند
+        # یک پاداش را دوبار صادر کنند؛ بازنده rowcount=0 می‌گیرد و حلقه
+        # را با مقدار تازه ادامه می‌دهد.
+        with get_session() as s:
+            res = s.execute(
+                update(User)
+                .where(User.tg_id == referrer_tg,
+                       func.coalesce(User.referral_rewards_issued, 0) == issued)
+                .values(referral_rewards_issued=issued + 1)
+            )
+            claimed = (res.rowcount or 0) > 0
+        if not claimed:
+            continue
+
         try:
             result = await create_reward_service(referrer_tg, gb=0, days=days,
                                                  label="referral-milestone")
         except Exception:
             log.exception("Failed to issue milestone reward service for %s", referrer_tg)
-            break  # اگر ساخت سرویس شکست خورد، همین‌جا متوقف شو تا در خرید بعدی دوباره تلاش شود
-        with get_session() as s:
-            r = s.query(User).filter_by(tg_id=referrer_tg).first()
-            if r:
-                r.referral_rewards_issued = (r.referral_rewards_issued or 0) + 1
+            # آزادسازی claim تا در خرید بعدی دوباره تلاش شود
+            with get_session() as s:
+                s.execute(
+                    update(User)
+                    .where(User.tg_id == referrer_tg,
+                           User.referral_rewards_issued == issued + 1)
+                    .values(referral_rewards_issued=issued)
+                )
+            break
         granted.append(result)
     return granted
 

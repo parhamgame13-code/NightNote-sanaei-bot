@@ -8,6 +8,8 @@
 """سرویس‌های من: نمایش، دریافت کانفیگ، تمدید، ارتقاء"""
 from __future__ import annotations
 
+import math
+
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (CallbackQuery, InlineKeyboardButton,
@@ -17,7 +19,7 @@ from app.keyboards.styled import DANGER, PRIMARY, SUCCESS, ikb
 
 from app.config import settings
 from app.database.db import get_session
-from app.database.models import Plan, Service, User
+from app.database.models import Panel, Plan, Service, User
 from app.handlers.states import ServiceStates
 from app.keyboards.menus import (config_picker_kb, delivery_kb,
                                  service_actions_kb, services_list_kb)
@@ -28,6 +30,63 @@ from app.utils.i18n import t
 from app.utils.premium_emoji import pemoji
 
 router = Router()
+
+
+def _finite_nonnegative(value) -> bool:
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(value) and value >= 0
+
+
+def validate_upgrade(*, cur_price, new_exists: bool, new_is_active,
+                     new_price, panel_is_active, mode: str):
+    """اعتبارسنجی خالص ارتقا؛ خروجی (diff, error). فقط یکی از دو مقدار پر است.
+
+    پلن مقصد باید وجود داشته باشد، فعال باشد، پنل سرویس فعال باشد، حالت
+    فروش پلن ثابت مجاز باشد و قیمت مقصد strictly بیشتر از قیمت فعلی باشد؛
+    ارتقا به پلن هم‌قیمت/ارزان‌تر/غیرفعال (که قبلاً با callback دستکاری‌شده
+    ۰ تومان هزینه داشت و انقضا را ریست می‌کرد — پلن نامحدود = رایگان ابدی)
+    رد می‌شود.
+    """
+    if mode not in ("plan", "both"):
+        return None, "ارتقاء پلن در حال حاضر فعال نیست."
+    if not new_exists:
+        return None, "پلن مقصد یافت نشد."
+    if not new_is_active:
+        return None, "پلن مقصد دیگر فعال نیست."
+    if not panel_is_active:
+        return None, "سرور این سرویس در حال حاضر فعال نیست."
+    if not _finite_nonnegative(cur_price) or not _finite_nonnegative(new_price):
+        return None, "قیمت پلن نامعتبر است؛ با پشتیبانی تماس بگیرید."
+    diff = float(new_price) - float(cur_price)
+    if diff <= 0:
+        return None, "پلن مقصد باید گران‌تر از پلن فعلی باشد."
+    return diff, None
+
+
+def validate_renew(*, plan_exists: bool, plan_is_active, price,
+                   panel_is_active, mode: str):
+    """اعتبارسنجی خالص تمدید؛ خروجی (price, error). فقط یکی از دو مقدار پر است."""
+    if mode not in ("plan", "both"):
+        return None, "تمدید پلن در حال حاضر فعال نیست."
+    if not plan_exists:
+        return None, "این سرویس پلن ندارد یا پلن آن حذف شده و قابل تمدید نیست."
+    if not plan_is_active:
+        return None, "پلن این سرویس دیگر فعال نیست و قابل تمدید نیست."
+    if not panel_is_active:
+        return None, "سرور این سرویس در حال حاضر فعال نیست."
+    if not _finite_nonnegative(price):
+        return None, "قیمت پلن نامعتبر است؛ با پشتیبانی تماس بگیرید."
+    return float(price), None
+
+
+def _fresh_discount(discount_info: dict | None) -> dict | None:
+    """درصد تخفیف را در لحظه‌ی نهایی‌سازی از دیتابیس بازخوانی می‌کند (نه اسنپ‌شات FSM)."""
+    if not discount_info:
+        return None
+    return discount.get_valid_by_id(discount_info.get("id"))
 
 
 def _status_icon(svc) -> str:
@@ -550,19 +609,33 @@ async def _do_renew(bot, tg_id: int, sid: int, lang: str, discount_info: dict | 
     if not _owns_service(tg_id, sid):
         await notify("دسترسی غیرمجاز")
         return
+    # اعتبارسنجی نهایی تمدید: پلن/پنل فعال، حالت فروش مجاز، قیمت سالم
+    from app.services.settings_store import sale_mode
     with get_session() as s:
         svc = s.query(Service).filter_by(id=sid).first()
         if not svc:
             await notify("سرویس یافت نشد.")
             return
         plan = s.query(Plan).filter_by(id=svc.plan_id).first() if svc.plan_id else None
-        if not plan:
-            await notify(
-                "این سرویس پلن ندارد یا پلن آن حذف شده و قابل تمدید نیست."
-                if lang == "fa" else
-                "This service has no valid plan and cannot be renewed.")
+        panel = s.query(Panel).filter_by(id=svc.panel_id).first() if svc.panel_id else None
+        price, error = validate_renew(
+            plan_exists=plan is not None,
+            plan_is_active=bool(plan and plan.is_active),
+            price=plan.price if plan else None,
+            panel_is_active=bool(panel and panel.is_active),
+            mode=sale_mode(),
+        )
+        if error:
+            await notify(error if lang == "fa" else
+                         "This service cannot be renewed right now.")
             return
-        price, title = plan.price, plan.title
+        title = plan.title
+
+    # درصد تخفیف از دیتابیس بازخوانی می‌شود، نه اسنپ‌شات FSM
+    fresh = _fresh_discount(discount_info)
+    if discount_info and not fresh:
+        await notify("⚠️ کد تخفیف دیگر قابل استفاده نیست؛ تمدید با قیمت کامل ادامه می‌یابد.")
+    discount_info = fresh
 
     # رزرو اتمیک کد تخفیف *قبل از* کسر کیف‌پول (جلوگیری از ریس‌کاندیشن مصرف بیش از سقف)
     consumed_code_id = None
@@ -573,11 +646,12 @@ async def _do_renew(bot, tg_id: int, sid: int, lang: str, discount_info: dict | 
             await notify("⚠️ کد تخفیف دیگر قابل استفاده نیست؛ تمدید با قیمت کامل ادامه می‌یابد.")
             discount_info = None
 
-    percent = int(discount_info["percent"]) if discount_info else 0
-    final_price = discount.apply_price(price, percent) if percent else int(price)
+    percent = discount.clamp_percent(discount_info["percent"]) if discount_info else 0
+    final_price = float(discount.apply_price(price, percent)) if percent else price
     desc = f"تمدید {title}" + (f" (تخفیف {percent}%)" if percent else "")
 
-    if not wallet.deduct(tg_id, final_price, description=desc):
+    # تمدید رایگان فقط با کد ۱۰۰٪ یا پلن فعالِ رایگان ممکن است؛ deduct(0) صدا زده نمی‌شود
+    if final_price > 0 and not wallet.deduct(tg_id, final_price, description=desc):
         if consumed_code_id:
             discount.release(consumed_code_id)
         await notify("موجودی کافی نیست.")
@@ -590,7 +664,8 @@ async def _do_renew(bot, tg_id: int, sid: int, lang: str, discount_info: dict | 
         from app.handlers.buy import _grant_milestone_rewards
         await _grant_milestone_rewards(bot, tg_id, final_price)
     except Exception as e:
-        wallet.add_balance(tg_id, final_price, kind="refund", description="بازگشت وجه تمدید ناموفق")
+        if final_price > 0:
+            wallet.add_balance(tg_id, final_price, kind="refund", description="بازگشت وجه تمدید ناموفق")
         if consumed_code_id:
             discount.release(consumed_code_id)
         await notify(f"❌ خطا در تمدید (وجه بازگشت داده شد): {e}")
@@ -637,7 +712,11 @@ async def renew_disc_msg(message: Message, state: FSMContext):
 
 @router.callback_query(F.data.startswith("svc_upgrade:"))
 async def upgrade_menu(call: CallbackQuery):
+    from app.services.settings_store import sale_mode
     lang = repo.get_lang(call.from_user.id)
+    if sale_mode() not in ("plan", "both"):
+        await call.answer("ارتقاء پلن در حال حاضر فعال نیست.", show_alert=True)
+        return
     sid = int(call.data.split(":")[1])
     if not await _require_ownership(call, sid):
         return
@@ -677,12 +756,42 @@ async def upgrade_menu(call: CallbackQuery):
     await call.answer()
 
 
+def _upgrade_check(sid: int, pid: int):
+    """بررسی ارتقا با داده‌ی تازه‌ی دیتابیس؛ خروجی (diff, error)."""
+    from app.services.settings_store import sale_mode
+    with get_session() as s:
+        svc = s.query(Service).filter_by(id=sid).first()
+        if not svc or not svc.plan_id:
+            return None, "این سرویس قابل ارتقاء نیست."
+        cur = s.query(Plan).filter_by(id=svc.plan_id).first()
+        if not cur:
+            return None, "پلن فعلی یافت نشد."
+        new = s.query(Plan).filter_by(id=pid).first()
+        panel = s.query(Panel).filter_by(id=svc.panel_id).first() if svc.panel_id else None
+        return validate_upgrade(
+            cur_price=cur.price,
+            new_exists=new is not None,
+            new_is_active=bool(new and new.is_active),
+            new_price=new.price if new else None,
+            panel_is_active=bool(panel and panel.is_active),
+            mode=sale_mode(),
+        )
+
+
 @router.callback_query(F.data.startswith("do_upgrade:"))
 async def do_upgrade(call: CallbackQuery, state: FSMContext):
     lang = repo.get_lang(call.from_user.id)
-    _, sid, pid = call.data.split(":")
-    sid, pid = int(sid), int(pid)
+    parts = call.data.split(":")
+    if len(parts) != 3 or not parts[1].isdigit() or not parts[2].isdigit():
+        await call.answer("اطلاعات نامعتبر.", show_alert=True)
+        return
+    sid, pid = int(parts[1]), int(parts[2])
     if not await _require_ownership(call, sid):
+        return
+    # callback دستکاری‌شده همین‌جا رد می‌شود (پلن هم‌قیمت/ارزان‌تر/غیرفعال)
+    _diff, error = _upgrade_check(sid, pid)
+    if error:
+        await call.answer(error, show_alert=True)
         return
     # ابتدا کد تخفیف (قابل رد کردن)، سپس ارتقا
     await state.update_data(up_sid=sid, up_pid=pid, discount=None, ui_msg_id=call.message.message_id)
@@ -702,14 +811,17 @@ async def _do_upgrade(bot, tg_id: int, sid: int, pid: int, lang: str,
     if not _owns_service(tg_id, sid):
         await notify("دسترسی غیرمجاز")
         return
-    with get_session() as s:
-        svc = s.query(Service).filter_by(id=sid).first()
-        cur = s.query(Plan).filter_by(id=svc.plan_id).first()
-        new = s.query(Plan).filter_by(id=pid).first()
-        if not (svc and cur and new):
-            await notify("اطلاعات نامعتبر.")
-            return
-        diff = max(0, new.price - cur.price)
+    # اعتبارسنجی نهایی ارتقا: diff حتماً مثبت است (ارتقای ۰ تومانی ممکن نیست)
+    diff, error = _upgrade_check(sid, pid)
+    if error:
+        await notify(error)
+        return
+
+    # درصد تخفیف از دیتابیس بازخوانی می‌شود، نه اسنپ‌شات FSM
+    fresh = _fresh_discount(discount_info)
+    if discount_info and not fresh:
+        await notify("⚠️ کد تخفیف دیگر قابل استفاده نیست؛ ارتقاء با قیمت کامل ادامه می‌یابد.")
+    discount_info = fresh
 
     # رزرو اتمیک کد تخفیف *قبل از* کسر کیف‌پول
     consumed_code_id = None
@@ -720,11 +832,12 @@ async def _do_upgrade(bot, tg_id: int, sid: int, pid: int, lang: str,
             await notify("⚠️ کد تخفیف دیگر قابل استفاده نیست؛ ارتقاء با قیمت کامل ادامه می‌یابد.")
             discount_info = None
 
-    percent = int(discount_info["percent"]) if discount_info else 0
-    final_diff = discount.apply_price(diff, percent) if percent else int(diff)
+    percent = discount.clamp_percent(discount_info["percent"]) if discount_info else 0
+    final_diff = float(discount.apply_price(diff, percent)) if percent else diff
     desc = "ارتقاء سرویس" + (f" (تخفیف {percent}%)" if percent else "")
 
-    if not wallet.deduct(tg_id, final_diff, description=desc):
+    # فقط کد تخفیف ۱۰۰٪ می‌تواند مبلغ پرداختی را صفر کند؛ deduct(0) صدا زده نمی‌شود
+    if final_diff > 0 and not wallet.deduct(tg_id, final_diff, description=desc):
         if consumed_code_id:
             discount.release(consumed_code_id)
         await notify("موجودی کافی نیست.")
@@ -733,7 +846,8 @@ async def _do_upgrade(bot, tg_id: int, sid: int, pid: int, lang: str,
         await provisioning.upgrade_service(sid, pid)
         await notify("✅ سرویس ارتقاء یافت." if lang == "fa" else "✅ Upgraded.")
     except Exception as e:
-        wallet.add_balance(tg_id, final_diff, kind="refund", description="بازگشت وجه ارتقاء ناموفق")
+        if final_diff > 0:
+            wallet.add_balance(tg_id, final_diff, kind="refund", description="بازگشت وجه ارتقاء ناموفق")
         if consumed_code_id:
             discount.release(consumed_code_id)
         await notify(f"❌ خطا در ارتقاء (وجه بازگشت): {e}")

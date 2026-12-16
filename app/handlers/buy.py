@@ -8,6 +8,8 @@
 """خرید سرویس: دو حالت — پلن ثابت یا حجمی آزاد"""
 from __future__ import annotations
 
+import math
+
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (CallbackQuery, InlineKeyboardButton,
@@ -16,7 +18,7 @@ from aiogram.types import (CallbackQuery, InlineKeyboardButton,
 from app.keyboards.styled import DANGER, PRIMARY, SUCCESS, ikb
 
 from app.database.db import get_session
-from app.database.models import DiscountCode, Panel, Plan, User
+from app.database.models import DiscountCode, Panel, Plan, PlanPanel, User
 from app.handlers.states import BuyStates
 from app.keyboards.menus import (back_to_menu_kb, categories_kb, confirm_buy_kb,
                                   custom_name_kb, delivery_kb, plans_kb,
@@ -26,6 +28,95 @@ from app.utils.helpers import config_delivery_text, format_toman, log_action
 from app.utils.i18n import t
 
 router = Router()
+
+# سقف منطقی خرید حجمی در یک سفارش (جلوگیری از عددهای نجومی/سرویس بی‌نهایت ارزان)
+MAX_VOLUME_GB = 10000
+
+
+def _finite_nonnegative(value) -> bool:
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(value) and value >= 0
+
+
+def plan_sale_error(*, exists: bool, is_active, price, mode: str,
+                    has_active_panel: bool) -> str | None:
+    """اعتبارسنجی خالص فروش پلن ثابت؛ پیام خطای فارسی یا None اگر مجاز است.
+
+    در لحظه‌ی نهایی‌سازی دوباره صدا زده می‌شود تا callback دستکاری‌شده
+    (پلن غیرفعال، حالت فروش نامرتبط، قیمت منفی/خراب، بدون پنل فعال)
+    نتواند خرید را دور بزند.
+    """
+    if not exists:
+        return "یافت نشد"
+    if mode not in ("plan", "both"):
+        return "خرید پلن ثابت در حال حاضر فعال نیست."
+    if not is_active:
+        return "این پلن دیگر فعال نیست."
+    if not _finite_nonnegative(price):
+        return "قیمت این پلن نامعتبر است؛ با پشتیبانی تماس بگیرید."
+    if not has_active_panel:
+        return "فعلاً سرور فعالی برای این پلن موجود نیست."
+    return None
+
+
+def volume_sale_error(*, exists: bool, is_active, price_per_gb, mode: str,
+                      total_gb=None, min_gb: int = 1) -> str | None:
+    """اعتبارسنجی خالص فروش حجمی؛ قیمت هر گیگ صفر/منفی/خراب = فروش رایگان، رد می‌شود."""
+    if not exists:
+        return "این سرور دیگر موجود نیست"
+    if mode not in ("volume", "both"):
+        return "خرید حجمی در حال حاضر فعال نیست."
+    if not is_active:
+        return "این سرور دیگر موجود نیست"
+    if not _finite_nonnegative(price_per_gb) or float(price_per_gb) <= 0:
+        return "قیمت هر گیگ این سرور تنظیم نشده است؛ با پشتیبانی تماس بگیرید."
+    if total_gb is not None:
+        if not isinstance(total_gb, int) or isinstance(total_gb, bool):
+            return "حجم نامعتبر است."
+        if total_gb < max(1, int(min_gb or 1)):
+            return "حجم انتخابی کمتر از حداقل مجاز است."
+        if total_gb > MAX_VOLUME_GB:
+            return f"حداکثر حجم هر سفارش {MAX_VOLUME_GB} گیگ است."
+    return None
+
+
+def free_gb_plan_discount(final_price: float, plan_gb, avail_free: float):
+    """محاسبه‌ی خالص تخفیف گیگ رایگان روی پلن ثابت.
+
+    خروجی: (usable_gb, discount_amount, payable). usable کسری هم می‌تواند
+    باشد (مثلاً ۰٫۹) و باید دقیقاً همان مقدار از موجودی کسر شود؛ قبلاً
+    int() می‌شد و ۰٫۹ گیگ هرگز مصرف نمی‌شد ولی هر بار تخفیف می‌داد.
+    """
+    if not _finite_nonnegative(final_price) or not plan_gb or float(plan_gb) <= 0:
+        return 0.0, 0.0, float(final_price or 0)
+    if not _finite_nonnegative(avail_free) or float(avail_free) <= 0 or final_price <= 0:
+        return 0.0, 0.0, float(final_price)
+    usable = round(min(float(avail_free), float(plan_gb)), 3)
+    discount_amount = min(usable * (float(final_price) / float(plan_gb)),
+                          float(final_price))
+    payable = max(0.0, float(final_price) - discount_amount)
+    return usable, discount_amount, payable
+
+
+def _plan_has_active_panel(s, plan_id: int) -> bool:
+    """آیا برای این پلن پنل فعالی هست؟ (همان منطق select_best_panel در provisioning:
+    اگر پلن به پنل خاصی وصل نیست، هر پنل فعال قابل استفاده است.)"""
+    links = s.query(PlanPanel).filter_by(plan_id=plan_id).all()
+    panel_ids = [link.panel_id for link in links]
+    q = s.query(Panel).filter(Panel.is_active.is_(True))
+    if panel_ids:
+        q = q.filter(Panel.id.in_(panel_ids))
+    return q.first() is not None
+
+
+def _fresh_discount(discount_info: dict | None) -> dict | None:
+    """درصد تخفیف را در لحظه‌ی نهایی‌سازی از دیتابیس بازخوانی می‌کند (نه اسنپ‌شات FSM)."""
+    if not discount_info:
+        return None
+    return discount.get_valid_by_id(discount_info.get("id"))
 
 
 def _discount_kb(lang: str) -> InlineKeyboardMarkup:
@@ -155,9 +246,12 @@ async def _show_vol_panels(update, lang: str, is_callback: bool):
         panels = s.query(Panel).filter(Panel.is_active.is_(True)).all()
         panel_data = [
             (p.id, p.name,
-             float(getattr(p, "price_per_gb", 0) or 0),
+             float(p.price_per_gb),
              int(getattr(p, "min_gb", 1) or 1))
             for p in panels
+            # پنل بدون قیمت هر گیگ (۰/خراب) در فروش حجمی نمایش داده نمی‌شود
+            if _finite_nonnegative(getattr(p, "price_per_gb", None))
+            and float(p.price_per_gb) > 0
         ]
     if not panel_data:
         no_srv = "فعلاً سروری موجود نیست." if lang == "fa" else "No servers available."
@@ -171,13 +265,21 @@ async def _show_vol_panels(update, lang: str, is_callback: bool):
 
 @router.callback_query(F.data == "buy:mode:plan")
 async def buy_mode_plan(call: CallbackQuery, state: FSMContext):
+    from app.services.settings_store import sale_mode
     lang = repo.get_lang(call.from_user.id)
+    if sale_mode() not in ("plan", "both"):
+        await call.answer("خرید پلن ثابت در حال حاضر فعال نیست.", show_alert=True)
+        return
     await _show_plan_cats(call, lang, is_callback=True)
 
 
 @router.callback_query(F.data == "buy:mode:volume")
 async def buy_mode_volume(call: CallbackQuery, state: FSMContext):
+    from app.services.settings_store import sale_mode
     lang = repo.get_lang(call.from_user.id)
+    if sale_mode() not in ("volume", "both"):
+        await call.answer("خرید حجمی در حال حاضر فعال نیست.", show_alert=True)
+        return
     await _show_vol_panels(call, lang, is_callback=True)
 
 
@@ -185,7 +287,11 @@ async def buy_mode_volume(call: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data.startswith("cat:"))
 async def show_plans(call: CallbackQuery):
+    from app.services.settings_store import sale_mode
     lang = repo.get_lang(call.from_user.id)
+    if sale_mode() not in ("plan", "both"):
+        await call.answer("خرید پلن ثابت در حال حاضر فعال نیست.", show_alert=True)
+        return
     cat = call.data.split(":", 1)[1]
     with get_session() as s:
         plans = s.query(Plan).filter_by(category=cat, is_active=True).all()
@@ -200,10 +306,18 @@ async def show_plan_detail(call: CallbackQuery):
     if not raw.isdigit():
         return
     plan_id = int(raw)
+    from app.services.settings_store import sale_mode
     with get_session() as s:
         plan = s.query(Plan).filter_by(id=plan_id).first()
-        if not plan:
-            await call.answer("یافت نشد", show_alert=True)
+        error = plan_sale_error(
+            exists=plan is not None,
+            is_active=bool(plan and plan.is_active),
+            price=plan.price if plan else None,
+            mode=sale_mode(),
+            has_active_panel=_plan_has_active_panel(s, plan_id) if plan else False,
+        )
+        if error:
+            await call.answer(error, show_alert=True)
             return
         text = t("plan_card", lang, title=plan.title, desc=plan.description or "",
                  gb=_gb_text(plan, lang), days=_days_text(plan, lang),
@@ -223,12 +337,24 @@ async def buy_back(call: CallbackQuery):
 @router.callback_query(F.data.startswith("buyconfirm:"))
 async def buy_confirm(call: CallbackQuery, state: FSMContext):
     lang = repo.get_lang(call.from_user.id)
-    plan_id = int(call.data.split(":")[1])
+    raw = call.data.split(":")[1]
+    if not raw.isdigit():
+        await call.answer("یافت نشد", show_alert=True)
+        return
+    plan_id = int(raw)
 
+    from app.services.settings_store import sale_mode
     with get_session() as s:
         plan = s.query(Plan).filter_by(id=plan_id).first()
-        if not plan:
-            await call.answer("یافت نشد", show_alert=True)
+        error = plan_sale_error(
+            exists=plan is not None,
+            is_active=bool(plan and plan.is_active),
+            price=plan.price if plan else None,
+            mode=sale_mode(),
+            has_active_panel=_plan_has_active_panel(s, plan_id) if plan else False,
+        )
+        if error:
+            await call.answer(error, show_alert=True)
             return
 
     await state.update_data(plan_id=plan_id, discount=None, ui_msg_id=call.message.message_id)
@@ -296,14 +422,32 @@ async def _grant_milestone_rewards(bot, buyer_tg_id: int, amount: float) -> None
 async def _finalize_purchase(bot, tg_id: int, plan_id: int, lang: str,
                               custom_name: str, edit_message: Message,
                               discount_info: dict | None = None) -> None:
+    # اعتبارسنجی دوباره در لحظه‌ی نهایی‌سازی (نه فقط هنگام نمایش منو):
+    # پلن فعال، قیمت سالم، حالت فروش مجاز و پنل فعال.
+    from app.services.settings_store import sale_mode
     with get_session() as s:
         plan = s.query(Plan).filter_by(id=plan_id).first()
-        if not plan:
-            await edit_message.edit_text("یافت نشد")
+        error = plan_sale_error(
+            exists=plan is not None,
+            is_active=bool(plan and plan.is_active),
+            price=plan.price if plan else None,
+            mode=sale_mode(),
+            has_active_panel=_plan_has_active_panel(s, plan_id) if plan else False,
+        )
+        if error:
+            await edit_message.edit_text(error)
             return
-        price = plan.price
+        price = float(plan.price)
         title = plan.title
         plan_gb = plan.gb
+
+    # درصد تخفیف از دیتابیس بازخوانی می‌شود، نه اسنپ‌شات FSM
+    fresh = _fresh_discount(discount_info)
+    if discount_info and not fresh:
+        await edit_message.answer(
+            "⚠️ کد تخفیف دیگر قابل استفاده نیست؛ خرید با قیمت کامل ادامه می‌یابد."
+        )
+    discount_info = fresh
 
     # رزرو کد تخفیف
     consumed_code_id = None
@@ -316,40 +460,34 @@ async def _finalize_purchase(bot, tg_id: int, plan_id: int, lang: str,
             )
             discount_info = None
 
-    percent = int(discount_info["percent"]) if discount_info else 0
-    final_price = discount.apply_price(price, percent) if percent else int(price)
+    percent = discount.clamp_percent(discount_info["percent"]) if discount_info else 0
+    final_price = float(discount.apply_price(price, percent)) if percent else price
 
     # ===== کسر گیگ رایگان (بخش D) =====
-    # تا حدی که موجودی free_gb کاربر پوشش می‌دهد، از قیمت کم می‌شود
-    free_used_gb: int = 0
+    # تا حدی که موجودی free_gb کاربر پوشش می‌دهد، از قیمت کم می‌شود.
+    # مقدار کسری (مثلاً ۰٫۹ گیگ) دقیقاً و اتمیک مصرف می‌شود؛ قبلاً int()
+    # می‌شد و همان ۰٫۹ گیگ در هر خرید دوباره تخفیف می‌داد.
+    free_used_gb: float = 0.0
     free_discount_amount: float = 0.0
-    if plan_gb and plan_gb > 0:
-        with get_session() as s:
-            u = s.query(User).filter_by(tg_id=tg_id).first()
-            avail_free = float(u.free_gb or 0) if u else 0.0
-
-        if avail_free > 0 and final_price > 0:
-            price_per_gb_unit = final_price / plan_gb
-            usable_gb = min(avail_free, plan_gb)
-            free_discount_amount = min(usable_gb * price_per_gb_unit, final_price)
-            free_used_gb = int(usable_gb)
-            final_price = max(0, final_price - free_discount_amount)
-            with get_session() as s:
-                u = s.query(User).filter_by(tg_id=tg_id).first()
-                if u and u.free_gb >= free_used_gb:
-                    u.free_gb -= free_used_gb
+    if plan_gb and plan_gb > 0 and final_price > 0:
+        avail_free = wallet.get_free_gb(tg_id)
+        usable_gb, _est_discount, _est_payable = free_gb_plan_discount(
+            final_price, plan_gb, avail_free)
+        if usable_gb > 0:
+            free_used_gb = wallet.consume_free_gb(tg_id, usable_gb)
+            if free_used_gb > 0:
+                price_per_gb_unit = final_price / plan_gb
+                free_discount_amount = min(free_used_gb * price_per_gb_unit,
+                                           final_price)
+                final_price = max(0.0, final_price - free_discount_amount)
 
     desc = f"خرید پلن {title}" + (f" (تخفیف {percent}%)" if percent else "")
     if free_used_gb:
-        desc += f" (گیگ رایگان: {free_used_gb})"
+        desc += f" (گیگ رایگان: {round(free_used_gb, 3)})"
 
-    def _restore_free(n: int):
-        if not n:
-            return
-        with get_session() as s:
-            u = s.query(User).filter_by(tg_id=tg_id).first()
-            if u:
-                u.free_gb = (u.free_gb or 0) + n
+    def _restore_free(n: float):
+        if n and n > 0:
+            wallet.add_free_gb(tg_id, n, description="بازگشت گیگ رایگان خرید ناموفق")
 
     balance = wallet.get_balance(tg_id)
     if balance < final_price:
@@ -376,8 +514,9 @@ async def _finalize_purchase(bot, tg_id: int, plan_id: int, lang: str,
     try:
         res = await provisioning.create_service(tg_id, plan_id, custom_name=custom_name)
     except Exception as e:
-        wallet.add_balance(tg_id, final_price, kind="refund",
-                           description=f"بازگشت وجه خرید ناموفق: {e}")
+        if final_price > 0:
+            wallet.add_balance(tg_id, final_price, kind="refund",
+                               description=f"بازگشت وجه خرید ناموفق: {e}")
         if consumed_code_id:
             discount.release(consumed_code_id)
         _restore_free(free_used_gb)
@@ -394,7 +533,8 @@ async def _finalize_purchase(bot, tg_id: int, plan_id: int, lang: str,
     msg = t("buy_success", lang, config=config_block)
     if free_used_gb:
         msg += "\n\n" + t("buy_breakdown_free", lang,
-                           free_gb=free_used_gb, discount=format_toman(free_discount_amount))
+                           free_gb=round(free_used_gb, 3),
+                           discount=format_toman(free_discount_amount))
     if res.get("post_text"):
         msg += f"\n\n{res['post_text']}"
     await edit_message.edit_text(msg, parse_mode="HTML",
@@ -444,18 +584,46 @@ async def name_received(message: Message, state: FSMContext):
 
 # ==================== جریان فروش حجمی (بخش C) ====================
 
+def _fresh_volume_panel(panel_id: int):
+    """پنل حجمی را تازه از دیتابیس می‌خواند و اعتبارسنجی می‌کند.
+
+    خروجی: (panel_dict | None, error | None). قیمت/حداقل از اسنپ‌شات FSM
+    خوانده نمی‌شود تا تغییر قیمت یا غیرفعال‌شدن پنل وسط خرید اعمال شود.
+    """
+    from app.services.settings_store import sale_mode
+    with get_session() as s:
+        panel = s.query(Panel).filter_by(id=panel_id).first()
+        error = volume_sale_error(
+            exists=panel is not None,
+            is_active=bool(panel and panel.is_active),
+            price_per_gb=getattr(panel, "price_per_gb", None) if panel else None,
+            mode=sale_mode(),
+        )
+        if error:
+            return None, error
+        return {
+            "id": panel.id,
+            "name": panel.name,
+            "price_per_gb": float(panel.price_per_gb),
+            "min_gb": max(1, int(getattr(panel, "min_gb", 1) or 1)),
+        }, None
+
+
 @router.callback_query(F.data.startswith("vol:panel:"))
 async def vol_panel_chosen(call: CallbackQuery, state: FSMContext):
     lang = repo.get_lang(call.from_user.id)
-    panel_id = int(call.data.split(":")[2])
-    with get_session() as s:
-        panel = s.query(Panel).filter_by(id=panel_id, is_active=True).first()
-        if not panel:
-            await call.answer("این سرور دیگر موجود نیست", show_alert=True)
-            return
-        price_per_gb = float(getattr(panel, "price_per_gb", 0) or 0)
-        min_gb = int(getattr(panel, "min_gb", 1) or 1)
-        panel_name = panel.name
+    raw = call.data.split(":")[2]
+    if not raw.isdigit():
+        await call.answer("این سرور دیگر موجود نیست", show_alert=True)
+        return
+    panel_id = int(raw)
+    panel, error = _fresh_volume_panel(panel_id)
+    if error:
+        await call.answer(error, show_alert=True)
+        return
+    price_per_gb = panel["price_per_gb"]
+    min_gb = panel["min_gb"]
+    panel_name = panel["name"]
 
     await state.update_data(vol_panel_id=panel_id, vol_price_per_gb=price_per_gb,
                              vol_min_gb=min_gb, vol_panel_name=panel_name,
@@ -476,13 +644,19 @@ async def vol_gb_received(message: Message, state: FSMContext):
     lang = repo.get_lang(message.from_user.id)
     data = await state.get_data()
     panel_id = data.get("vol_panel_id")
-    price_per_gb = float(data.get("vol_price_per_gb", 0))
-    min_gb = int(data.get("vol_min_gb", 1))
-    panel_name = data.get("vol_panel_name", "")
 
     cancel_kb = InlineKeyboardMarkup(inline_keyboard=[
         [ikb(t("cancel", lang), style=DANGER, callback_data="state:cancel")]
     ])
+    # پنل/قیمت تازه خوانده می‌شود، نه اسنپ‌شات FSM
+    panel, error = _fresh_volume_panel(panel_id) if panel_id else (None, "منقضی شده، دوباره تلاش کنید")
+    if error:
+        await _advance(message, state, error, reply_markup=cancel_kb)
+        return
+    price_per_gb = panel["price_per_gb"]
+    min_gb = panel["min_gb"]
+    panel_name = panel["name"]
+
     text = (message.text or "").strip()
     if not text.isdigit():
         await _advance(message, state, "⚠️ لطفاً فقط یک عدد صحیح ارسال کنید:",
@@ -492,6 +666,11 @@ async def vol_gb_received(message: Message, state: FSMContext):
     total_gb = int(text)
     if total_gb < min_gb:
         await _advance(message, state, t("vol_min_error", lang, min_gb=min_gb),
+                       reply_markup=cancel_kb)
+        return
+    if total_gb > MAX_VOLUME_GB:
+        await _advance(message, state,
+                       f"⚠️ حداکثر حجم هر سفارش {MAX_VOLUME_GB} گیگ است:",
                        reply_markup=cancel_kb)
         return
 
@@ -529,18 +708,36 @@ async def vol_confirm(call: CallbackQuery, state: FSMContext):
     """تأیید خرید حجمی — بررسی موجودی، سپس درخواست نام دلخواه."""
     lang = repo.get_lang(call.from_user.id)
     data = await state.get_data()
-    panel_id = int(call.data.split(":")[2])
+    # پنل از state خوانده می‌شود؛ آی‌دی داخل callback قابل دستکاری است و
+    # باید با state یکی باشد.
+    panel_id = data.get("vol_panel_id")
     total_gb = data.get("vol_gb")
-    total_price = float(data.get("vol_total_price", 0))
 
-    if not panel_id or not total_gb:
+    if not panel_id or not total_gb or call.data.split(":")[2] != str(panel_id):
         await call.answer("منقضی شده، دوباره تلاش کنید", show_alert=True)
         await state.clear()
         return
 
+    panel, error = _fresh_volume_panel(panel_id)
+    if error:
+        await call.answer(error, show_alert=True)
+        await state.clear()
+        return
+    from app.services.settings_store import sale_mode
+    error = volume_sale_error(
+        exists=True, is_active=True, price_per_gb=panel["price_per_gb"],
+        mode=sale_mode(), total_gb=total_gb, min_gb=panel["min_gb"])
+    if error:
+        await call.answer(error, show_alert=True)
+        await state.clear()
+        return
+    price_per_gb = panel["price_per_gb"]
+    total_price = total_gb * price_per_gb
+    await state.update_data(vol_total_price=total_price,
+                            vol_price_per_gb=price_per_gb)
+
     # بررسی اولیه موجودی با احتساب گیگ رایگان (بخش D — فروش حجمی)
     tg_id = call.from_user.id
-    price_per_gb = total_price / total_gb if total_gb else 0.0
     free_gb_balance = wallet.get_free_gb(tg_id)
     used_free = min(free_gb_balance, float(total_gb))
     payable = max(0.0, total_price - used_free * price_per_gb)
@@ -575,8 +772,21 @@ async def _finalize_volume_purchase(bot, tg_id: int, lang: str,
                                     custom_name: str,
                                     edit_msg) -> None:
     """کسر گیگ رایگان + کیف‌پول و ساخت سرویس حجمی. edit_msg: شیء Message برای ویرایش."""
+    # اعتبارسنجی نهایی با داده‌ی تازه‌ی پنل؛ total_price ورودی (اسنپ‌شات FSM)
+    # ملاک نیست و قیمت از price_per_gb فعلی پنل دوباره حساب می‌شود.
+    panel, error = _fresh_volume_panel(panel_id)
+    if not error:
+        from app.services.settings_store import sale_mode
+        error = volume_sale_error(
+            exists=True, is_active=True, price_per_gb=panel["price_per_gb"],
+            mode=sale_mode(), total_gb=total_gb, min_gb=panel["min_gb"])
+    if error:
+        await edit_msg.edit_text(error)
+        return
+    price_per_gb = panel["price_per_gb"]
+    total_price = total_gb * price_per_gb
+
     # ===== کسر گیگ رایگان (بخش D — فروش حجمی) =====
-    price_per_gb = total_price / total_gb if total_gb > 0 else 0.0
     free_gb_balance = wallet.get_free_gb(tg_id)
     usable_gb = min(free_gb_balance, float(total_gb))
     free_discount_amount = usable_gb * price_per_gb

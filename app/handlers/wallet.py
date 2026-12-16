@@ -176,15 +176,20 @@ def _methods_kb(lang: str) -> InlineKeyboardMarkup:
     ])
 
 
+MIN_TOPUP_TOMAN = 1000
+MAX_TOPUP_TOMAN = 100_000_000  # سقف منطقی هر شارژ (جلوگیری از مبلغ‌های نجومی/اشتباه تایپی)
+
+
 @router.message(ChargeStates.amount)
 async def charge_amount(message: Message, state: FSMContext):
     lang = repo.get_lang(message.from_user.id)
     raw = (message.text or "").replace(",", "").replace("،", "").strip()
-    if not raw.isdigit() or int(raw) < 1000:
+    if len(raw) > 12 or not raw.isdigit() or not (MIN_TOPUP_TOMAN <= int(raw) <= MAX_TOPUP_TOMAN):
         await _advance(
             message, state,
-            "⚠️ مبلغ نامعتبر است.\nحداقل مبلغ شارژ ۱۰۰۰ تومان می‌باشد." if lang == "fa"
-            else "⚠️ Invalid amount. Minimum top-up is 1,000 Toman.",
+            "⚠️ مبلغ نامعتبر است.\nحداقل مبلغ شارژ ۱۰۰۰ و حداکثر ۱۰۰ میلیون تومان می‌باشد."
+            if lang == "fa"
+            else "⚠️ Invalid amount. Top-up must be between 1,000 and 100,000,000 Toman.",
             reply_markup=cancel_only_kb(lang),
         )
         return
@@ -273,7 +278,7 @@ async def gift_target(message: Message, state: FSMContext):
 async def gift_amount(message: Message, state: FSMContext):
     lang = repo.get_lang(message.from_user.id)
     raw = (message.text or "").replace(",", "").strip()
-    if not raw.isdigit() or int(raw) <= 0:
+    if len(raw) > 12 or not raw.isdigit() or int(raw) <= 0:
         err = ("❌ لطفاً فقط عدد مثبت بفرستید." if lang == "fa"
                else "❌ Please send a positive number.")
         await _advance(message, state, err, reply_markup=cancel_only_kb(lang))

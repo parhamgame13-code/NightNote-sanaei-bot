@@ -19,6 +19,7 @@
 """
 from __future__ import annotations
 
+import math
 import time
 from typing import Optional
 
@@ -35,6 +36,24 @@ DEFAULT_TON_USD = 5.0
 _TTL = 120  # ثانیه
 _ton_cache = {"price": None, "ts": 0.0}
 _usd_cache = {"toman": None, "ts": 0.0}
+
+
+def _positive_or_default(value, default: float) -> float:
+    """نرخ معتبر (مثبت و متناهی) یا مقدار پیش‌فرض؛ نرخ خراب هرگز قیمت را صفر/منفی نمی‌کند."""
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return default
+    return value if math.isfinite(value) and value > 0 else default
+
+
+def _valid_amount(amount) -> Optional[float]:
+    """مبلغ مثبت و متناهی، وگرنه None."""
+    try:
+        amount = float(amount)
+    except (TypeError, ValueError):
+        return None
+    return amount if math.isfinite(amount) and amount > 0 else None
 
 
 # ---------------- CoinGecko: قیمت TON ----------------
@@ -59,7 +78,7 @@ async def get_ton_usd() -> float:
             async with s.get(url, headers=_cg_headers()) as resp:
                 data = await resp.json(content_type=None)
         price = float(data["the-open-network"]["usd"])
-        if price > 0:
+        if math.isfinite(price) and price > 0:
             _ton_cache.update(price=price, ts=now)
             try:
                 set_setting("ton_usd_fallback", str(price))
@@ -68,10 +87,8 @@ async def get_ton_usd() -> float:
             return price
     except Exception:
         pass
-    try:
-        return float(get_setting("ton_usd_fallback", str(DEFAULT_TON_USD)))
-    except Exception:
-        return DEFAULT_TON_USD
+    return _positive_or_default(
+        get_setting("ton_usd_fallback", str(DEFAULT_TON_USD)), DEFAULT_TON_USD)
 
 
 # ---------------- بیت‌پین (Bitpin): نرخ دلار→تومان از روی USDT/IRT ----------------
@@ -98,8 +115,8 @@ async def fetch_usd_toman_live() -> float:
                 data = await resp.json(content_type=None)
         row = next((d for d in data if d.get("symbol") == symbol), None)
         price_irt = float(row["price"])  # قیمت به تومان (IRT)، نیازی به تبدیل از ریال نیست
-        factor = settings.BITPIN_FACTOR or 1.0
-        toman = round(price_irt * factor)
+        factor = _positive_or_default(settings.BITPIN_FACTOR, 1.0)
+        toman = round(price_irt * factor) if math.isfinite(price_irt) else 0
         if toman > 0:
             _usd_cache.update(toman=toman, ts=now)
             try:
@@ -114,19 +131,22 @@ async def fetch_usd_toman_live() -> float:
 
 def get_usd_toman() -> float:
     """نرخ دلار/تومان (نسخه sync): اول کش زنده، سپس تنظیمات دیتابیس (دستی)، سپس پیش‌فرض."""
-    if _usd_cache["toman"]:
-        return _usd_cache["toman"]
+    cached = _positive_or_default(_usd_cache["toman"], 0)
+    if cached:
+        return cached
     try:
-        return float(get_setting("usd_toman", str(DEFAULT_USD_TOMAN)))
+        raw = get_setting("usd_toman", str(DEFAULT_USD_TOMAN))
     except Exception:
-        return DEFAULT_USD_TOMAN
+        raw = None
+    return _positive_or_default(raw, DEFAULT_USD_TOMAN)
 
 
 def get_star_usd() -> float:
     try:
-        return float(get_setting("star_usd", str(DEFAULT_STAR_USD)))
+        raw = get_setting("star_usd", str(DEFAULT_STAR_USD))
     except Exception:
-        return DEFAULT_STAR_USD
+        raw = None
+    return _positive_or_default(raw, DEFAULT_STAR_USD)
 
 
 async def refresh_rates() -> None:
@@ -136,36 +156,75 @@ async def refresh_rates() -> None:
 
 
 # ---------------- توابع تبدیل ----------------
-async def toman_to_ton(amount_toman: float) -> float:
-    usd_toman = await fetch_usd_toman_live()
-    usd = amount_toman / usd_toman if usd_toman else 0
-    ton_usd = await get_ton_usd()
-    if ton_usd <= 0:
+# قاعده‌ی گردکردن پولی: مبلغی که کاربر می‌پردازد (Stars/TON) همیشه به بالا
+# (ceil) گرد می‌شود تا هرگز کمتر از معادل تومانی پرداخت نکند؛ مبلغی که به
+# کیف‌پولش برمی‌گردد (stars_to_toman) به پایین (floor) تا بیش از حق شارژ نشود.
+# قبلاً round بود: شارژ ۱۰۰۰ تومانی با ۱ استار ممکن بود و تکرارش تا ~۵۰٪
+# تخفیف سیستماتیک می‌داد.
+
+TON_DECIMALS = 4
+
+
+def ceil_stars(amount_toman: float, star_toman: float) -> int:
+    """تعداد Stars لازم برای مبلغ تومانی؛ همیشه ceil، حداقل ۱. ورودی نامعتبر = ۰."""
+    amount = _valid_amount(amount_toman)
+    rate = _valid_amount(star_toman)
+    if amount is None or rate is None:
+        return 0
+    return max(1, math.ceil(amount / rate))
+
+
+def ceil_ton(amount_toman: float, usd_toman: float, ton_usd: float,
+             decimals: int = TON_DECIMALS) -> float:
+    """مقدار TON لازم برای مبلغ تومانی؛ ceil تا رقم اعشار مشخص. ورودی نامعتبر = ۰.
+
+    با ceil، خطای گردکردن هرگز به نفع پرداخت‌کننده نیست؛ تنها کسر ممکن از
+    تلورانس تأیید پرداخت TON (TON_TOLERANCE_PCT در app/services/ton.py) می‌آید
+    و گردکردن چیزی به آن اضافه نمی‌کند.
+    """
+    amount = _valid_amount(amount_toman)
+    usd_rate = _valid_amount(usd_toman)
+    ton_rate = _valid_amount(ton_usd)
+    if amount is None or usd_rate is None or ton_rate is None:
         return 0.0
-    return round(usd / ton_usd, 4)
+    raw = (amount / usd_rate) / ton_rate
+    factor = 10 ** decimals
+    return math.ceil(raw * factor) / factor
+
+
+async def toman_to_ton(amount_toman: float) -> float:
+    if _valid_amount(amount_toman) is None:
+        return 0.0
+    usd_toman = await fetch_usd_toman_live()
+    ton_usd = await get_ton_usd()
+    return ceil_ton(amount_toman, usd_toman, ton_usd)
 
 
 def toman_to_stars(amount_toman: float) -> int:
-    star_toman = get_star_usd() * get_usd_toman()
-    if star_toman <= 0:
+    if _valid_amount(amount_toman) is None:
         return 0
-    return max(1, round(amount_toman / star_toman))
+    return ceil_stars(amount_toman, get_star_usd() * get_usd_toman())
 
 
 def stars_to_toman(stars: int) -> float:
-    return round(stars * get_star_usd() * get_usd_toman())
+    """معادل تومانی Stars پرداخت‌شده برای شارژ کیف‌پول؛ floor تا اضافه شارژ نشود."""
+    count = _valid_amount(stars)
+    if count is None:
+        return 0
+    return math.floor(count * get_star_usd() * get_usd_toman())
 
 
 async def quote(amount_toman: float) -> dict:
     """خروجی کامل برای نمایش به کاربر (با نرخ‌های زنده)."""
+    amount = _valid_amount(amount_toman) or 0.0
     usd_toman = await fetch_usd_toman_live()
-    ton = await toman_to_ton(amount_toman)
-    stars = toman_to_stars(amount_toman)
+    ton = await toman_to_ton(amount)
+    stars = toman_to_stars(amount)
     return {
-        "toman": int(amount_toman),
+        "toman": int(amount),
         "ton": ton,
         "stars": stars,
-        "usd": round(amount_toman / usd_toman, 2) if usd_toman else 0,
+        "usd": round(amount / usd_toman, 2) if usd_toman else 0,
         "ton_usd": await get_ton_usd(),
         "usd_toman": usd_toman,
     }
