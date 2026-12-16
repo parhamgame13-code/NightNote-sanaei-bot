@@ -59,19 +59,21 @@ def setup_scheduler(bot: Bot) -> None:
                       "interval", minutes=max(1, settings.EXPIRE_CHECK_MINUTES),
                       id="expire_disable", args=[bot],
                       next_run_time=dt.datetime.now(dt.timezone.utc))
-    # هر روز ۳ بامداد: حذف کامل سرویس‌های مدت‌ها منقضی (پرداختی/حجمی/...)
-    # + یک اجرای فوری هنگام بالا آمدن ربات، تا بعد از دیپلوی یک فیکس منتظر
-    # ساعت ۳ بامداد نمانیم و سرویس‌های از قبل expired همون لحظه پاک بشن.
+    # هر روز ۳ بامداد: حذف کامل سرویس‌هایی که مهلت ۷روزه‌ی بعد از انقضا را
+    # رد کرده‌اند. جاب حذف هیچ‌وقت بلافاصله هنگام بالا آمدن ربات اجرا
+    # نمی‌شود (اولین اجرا با تأخیر) تا ری‌استارت/دیپلوی باعث حذف ناگهانی نشود.
     scheduler.add_job(provisioning.disable_or_delete_expired,
                       "cron", hour=3, id="expire_delete",
                       kwargs={"delete": True},
-                      next_run_time=dt.datetime.now(dt.timezone.utc))
-    # تست‌های رایگانِ منقضی‌شده دلیلی ندارد تا جاب روزانه صبر کنند — هر ۳۰
-    # دقیقه جداگانه پاک‌سازی می‌شوند تا در آمار/لیست سرویس‌ها معطل نمانند.
+                      next_run_time=dt.datetime.now(dt.timezone.utc)
+                      + dt.timedelta(minutes=30))
+    # تست‌های رایگان هم همان مهلت را دارند؛ جابشان هر ۳۰ دقیقه است ولی
+    # اولین اجرایش بعد از بالا آمدن ربات با تأخیر است.
     scheduler.add_job(provisioning.disable_or_delete_expired,
                       "interval", minutes=30, id="expire_delete_trials",
                       kwargs={"delete": True, "trial_only": True},
-                      next_run_time=dt.datetime.now(dt.timezone.utc))
+                      next_run_time=dt.datetime.now(dt.timezone.utc)
+                      + dt.timedelta(minutes=15))
     # هر ۶ ساعت: بررسی اعلان حجم و انقضا
     scheduler.add_job(check_notifications, "interval", hours=6, id="notify", args=[bot])
     # بکاپ خودکار
@@ -135,7 +137,16 @@ async def _expire_check(bot: Bot) -> None:
 
 
 async def _try_auto_renew(bot: Bot, sid: int, tg_id: int, lang: str) -> bool:
-    """تلاش برای تمدید خودکار سرویس از کیف‌پول. خروجی: آیا موفق شد؟"""
+    """تلاش برای تمدید خودکار سرویس از کیف‌پول. خروجی: آیا موفق شد؟
+    کل مسیر (چک تکراری + کسر + تمدید) زیر قفل per-service است تا تمدید
+    خودکار همزمان دو بار کسر/تمدید نکند."""
+    async with provisioning.service_lock(sid):
+        return await _try_auto_renew_locked(bot, sid, tg_id, lang)
+
+
+async def _try_auto_renew_locked(bot: Bot, sid: int, tg_id: int, lang: str) -> bool:
+    if provisioning.recently_auto_renewed(sid):
+        return True  # همین چرخه قبلاً تمدید شده؛ دوباره کسر نکن
     with get_session() as s:
         svc = s.query(Service).filter_by(id=sid).first()
         plan = s.query(Plan).filter_by(id=svc.plan_id).first() if svc and svc.plan_id else None
@@ -172,7 +183,7 @@ async def _try_auto_renew(bot: Bot, sid: int, tg_id: int, lang: str) -> bool:
         return False
 
     try:
-        await provisioning.renew_service(sid)
+        await provisioning.renew_service(sid, source="auto", _already_locked=True)
         if bot:
             try:
                 await bot.send_message(
@@ -226,6 +237,7 @@ async def check_notifications(bot: Bot | None = None) -> None:
             ))
         user_map = {u.id: (u.tg_id, u.lang or "fa") for u in s.query(User).all()}
 
+    renewed_sids: set[int] = set()
     # اعلان انقضا (۳ روز مانده)
     for sid, uid, remark, expire_at, n_traffic, n_expiry, auto_renew, plan_id, plan_price in rows:
         tg_id_lang = user_map.get(uid)
@@ -243,13 +255,13 @@ async def check_notifications(bot: Bot | None = None) -> None:
                     if bal >= plan_price:
                         renewed = await _try_auto_renew(_b, sid, tg_id, lang)
                         if renewed:
-                            with get_session() as s:
-                                svc = s.query(Service).filter_by(id=sid).first()
-                                if svc:
-                                    svc.notified_expiry = True
+                            # renew_service پرچم‌ها را ریست کرده؛ notified را
+                            # True نکن وگرنه اعلان چرخه‌ی بعد هیچ‌وقت نمی‌رود.
+                            renewed_sids.add(sid)
                             continue
 
-                # ارسال اعلان با دکمه‌ی مستقیم تمدید
+                # ارسال اعلان با دکمه‌ی مستقیم تمدید؛ پرچم فقط بعد از ارسال موفق
+                sent = False
                 try:
                     if plan_id:
                         # سرویس دارای پلن: دکمه‌ی تمدید مستقیم
@@ -270,18 +282,20 @@ async def check_notifications(bot: Bot | None = None) -> None:
                             if lang == "fa" else
                             f"{pemoji('expiring')} Service «{remark}» expires in {d} day(s)."
                         )
+                    sent = True
                 except Exception:
                     pass
-                with get_session() as s:
-                    svc = s.query(Service).filter_by(id=sid).first()
-                    if svc:
-                        svc.notified_expiry = True
+                if sent:
+                    with get_session() as s:
+                        svc = s.query(Service).filter_by(id=sid).first()
+                        if svc:
+                            svc.notified_expiry = True
 
     # اعلان حجم (کمتر از ۱۰٪) — رفرش ترافیک همه‌ی سرویس‌ها به‌صورت موازی
     pending = [
         (sid, uid, remark, plan_id)
         for sid, uid, remark, expire_at, n_traffic, n_expiry, ar, plan_id, plan_price in rows
-        if not n_traffic and user_map.get(uid)
+        if not n_traffic and sid not in renewed_sids and user_map.get(uid)
     ]
     if pending:
         results = await asyncio.gather(
@@ -297,6 +311,7 @@ async def check_notifications(bot: Bot | None = None) -> None:
             tg_id, lang = tg_id_lang
             remain_pct = (traffic["remain"] or 0) / traffic["total"] * 100
             if remain_pct <= 10:
+                sent = False
                 try:
                     bar = progress_bar(1 - (traffic["remain"] or 0) / traffic["total"])
                     msg = (
@@ -313,12 +328,14 @@ async def check_notifications(bot: Bot | None = None) -> None:
                         await _b.send_message(tg_id, msg, reply_markup=renew_kb)
                     else:
                         await _b.send_message(tg_id, msg)
+                    sent = True
                 except Exception:
                     pass
-                with get_session() as s:
-                    svc = s.query(Service).filter_by(id=sid).first()
-                    if svc:
-                        svc.notified_traffic = True
+                if sent:
+                    with get_session() as s:
+                        svc = s.query(Service).filter_by(id=sid).first()
+                        if svc:
+                            svc.notified_traffic = True
 
 
 # ───────────────────── گزارش هفتگی مصرف ─────────────────────
@@ -386,6 +403,7 @@ async def check_panel_capacity(bot: Bot | None = None) -> None:
     _b = bot or _bot
     if not _b or not settings.ADMIN_IDS:
         return
+    provisioning.recount_all_panels()
     with get_session() as s:
         panels = s.query(Panel).filter_by(is_active=True).all()
         rows = [(p.id, p.name, p.active_clients or 0, p.capacity or 0) for p in panels]

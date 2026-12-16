@@ -8,17 +8,114 @@
 """ساخت، تمدید، ارتقاء سرویس + انتخاب هوشمند سرور + رفرش حجم"""
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
-import random
 import re
 import secrets
-import string
+import time
+from contextlib import asynccontextmanager
 from typing import Optional
 
 from app.config import settings
 from app.database.db import get_session
 from app.database.models import Panel, Plan, PlanPanel, Service, TrafficSnapshot, User
-from app.panel.xui import make_client_from_panel, build_client_configs
+from app.panel.xui import XUIError, make_client_from_panel, build_client_configs
+
+# مهلت بعد از انقضا/اتمام حجم: سرویس اول غیرفعال می‌شود و فقط بعد از این
+# مدت از پنل حذف می‌شود تا کاربر فرصت تمدید داشته باشد (حذف فوری ممنوع).
+GRACE_DAYS = 7
+# پنجره‌ی ضد تمدید خودکار تکراری (ثانیه)
+AUTO_RENEW_DEDUPE_SECONDS = 600
+
+_service_locks: dict[int, asyncio.Lock] = {}
+_last_auto_renew: dict[int, float] = {}
+
+
+@asynccontextmanager
+async def service_lock(service_id: int):
+    """قفل per-service برای تمدید/ارتقاء: تمدید همزمان (دابل‌کلیک، خودکار+
+    دستی) سریالی می‌شود و وسط کار پنل/DB قاطی نمی‌شود."""
+    lock = _service_locks.setdefault(int(service_id), asyncio.Lock())
+    async with lock:
+        yield
+
+
+def recently_auto_renewed(service_id: int) -> bool:
+    ts = _last_auto_renew.get(int(service_id))
+    return bool(ts and time.monotonic() - ts < AUTO_RENEW_DEDUPE_SECONDS)
+
+
+def _aware(value: Optional[dt.datetime]) -> Optional[dt.datetime]:
+    if value is not None and value.tzinfo is None:
+        return value.replace(tzinfo=dt.timezone.utc)
+    return value
+
+
+def compute_renew_expiry(old_expire: Optional[dt.datetime], days: int,
+                         now: Optional[dt.datetime] = None) -> Optional[dt.datetime]:
+    """انقضای تمدید: max(now, انقضای قبلی) + days — روزهای باقی‌مانده‌ی
+    پرداخت‌شده نمی‌سوزد (تمدید زودهنگام خودکار هم). days<=0 یعنی نامحدود."""
+    if not days or days <= 0:
+        return None
+    now = now or dt.datetime.now(dt.timezone.utc)
+    base = max(now, _aware(old_expire) or now)
+    return base + dt.timedelta(days=days)
+
+
+def should_delete_expired(expire_at: Optional[dt.datetime],
+                          now: Optional[dt.datetime] = None,
+                          grace_days: int = GRACE_DAYS) -> bool:
+    """حذف نهایی از پنل فقط وقتی مهلت GRACE_DAYS بعد از انقضا گذشته باشد.
+    expire_at خالی/آینده (مثلاً اتمام حجم با زمان باقی‌مانده) هرگز خودکار
+    حذف نمی‌شود — ستون expired_at در اسکیما نداریم و حذف اشتباه بدتر از
+    ماندن کلاینت غیرفعال است."""
+    exp = _aware(expire_at)
+    if exp is None:
+        return False
+    now = now or dt.datetime.now(dt.timezone.utc)
+    return exp <= now - dt.timedelta(days=grace_days)
+
+
+def _recount_panel(s, panel_id: int) -> int:
+    """شمارنده‌ی ظرفیت پنل را از روی DB بازشماری می‌کند (نه ++/-- کور که
+    با هر خطای وسط کار drift می‌گرفت)."""
+    count = (s.query(Service)
+             .filter(Service.panel_id == panel_id, Service.status == "active")
+             .count())
+    panel = s.query(Panel).filter_by(id=panel_id).first()
+    if panel is not None:
+        panel.active_clients = count
+    return count
+
+
+def recount_all_panels() -> None:
+    with get_session() as s:
+        for (pid,) in s.query(Panel.id).all():
+            _recount_panel(s, pid)
+
+
+def _active_count(panel_id: int) -> int:
+    with get_session() as s:
+        return (s.query(Service)
+                .filter(Service.panel_id == panel_id, Service.status == "active")
+                .count())
+
+
+def _ensure_capacity(panel: Panel) -> None:
+    """اگر پنل پر است قبل از ساخت کلاینت روی پنل رد می‌کند. capacity<=0
+    یعنی نامحدود (همان قرارداد هشدار ظرفیت در scheduler)."""
+    capacity = int(getattr(panel, "capacity", 0) or 0)
+    if capacity > 0 and _active_count(panel.id) >= capacity:
+        raise RuntimeError("ظرفیت این سرور تکمیل است؛ لطفاً سرور دیگری انتخاب کنید یا بعداً تلاش کنید.")
+
+
+def _panel_limit_ip(panel: Panel) -> int:
+    return int(getattr(panel, "limit_ip", 0) or 0)
+
+
+def _sub_id_from_link(sub_link: str) -> Optional[str]:
+    tail = (sub_link or "").rstrip("/").rsplit("/", 1)[-1].strip()
+    return tail or None
 
 
 def _new_sub_token() -> str:
@@ -73,7 +170,8 @@ async def import_orphan_client(panel_id: int, client_info: dict, tg_id: int) -> 
     xclient = make_client_from_panel(panel)
     try:
         sub_link = await xclient.build_sub_link(
-            inbound_id, client_info["uuid"], client_info["email"])
+            inbound_id, client_info["uuid"], client_info["email"],
+            sub_id=client_info.get("subId") or None)
     finally:
         await xclient.close()
 
@@ -94,10 +192,8 @@ async def import_orphan_client(panel_id: int, client_info: dict, tg_id: int) -> 
             total_gb=total_gb, expire_at=expire_at, status="active",
         )
         s.add(svc)
-        p = s.query(Panel).filter_by(id=panel_id).first()
-        if p:
-            p.active_clients = (p.active_clients or 0) + 1
         s.flush()
+        _recount_panel(s, panel_id)
         svc_id = svc.id
     return svc_id
 
@@ -116,7 +212,8 @@ def _gen_email(tg_id: int, custom_name: str = "", fallback: str = "") -> str:
     برمی‌گردد."""
     custom_name = sanitize_custom_name(custom_name)
     base = custom_name or sanitize_custom_name(fallback) or f"user{tg_id}"
-    suffix = "".join(random.choices(string.ascii_lowercase + string.digits, k=4))
+    # پسوند ۱۶ کاراکتری با secrets (قبلاً ۴ کاراکتر random و قابل حدس بود)
+    suffix = secrets.token_hex(8)
     return f"{base}-{suffix}"
 
 
@@ -154,8 +251,15 @@ def select_best_panel(plan_id: int) -> Optional[Panel]:
         panels = q.all()
         if not panels:
             return None
+        # شمارش واقعی از DB (نه شمارنده‌ی driftگرفته) + حذف پنل‌های پر
+        counts = {p.id: _recount_panel(s, p.id) for p in panels}
+        panels = [p for p in panels
+                  if not (p.capacity and p.capacity > 0
+                          and counts[p.id] >= p.capacity)]
+        if not panels:
+            return None
         # کمترین نسبت پرشدگی
-        panels.sort(key=lambda p: (p.active_clients or 0) / max(1, p.capacity or 1))
+        panels.sort(key=lambda p: counts[p.id] / max(1, p.capacity or 1))
         chosen = panels[0]
         # detach: مقادیر لازم را برگردان
         s.expunge(chosen)
@@ -178,6 +282,7 @@ async def create_service(tg_id: int, plan_id: int, custom_name: str = "") -> dic
 
     fallback = "unlimited" if not plan_gb else f"{plan_gb}gb"
     fallback += f"-{plan_days}d" if plan_days else ""
+    _ensure_capacity(panel)
     email = _gen_email(tg_id, custom_name, fallback=fallback)
     client = make_client_from_panel(panel)
     try:
@@ -187,8 +292,9 @@ async def create_service(tg_id: int, plan_id: int, custom_name: str = "") -> dic
             total_gb=plan_gb,
             expire_days=plan_days,
             extra_inbound_ids=panel.active_inbound_ids,
+            limit_ip=_panel_limit_ip(panel),
         )
-        sub_link = await client.build_sub_link(panel.inbound_id, res["uuid"], email)
+        sub_link = await client.build_sub_link(panel.inbound_id, res["uuid"], email, sub_id=res.get("subId"))
     except Exception:
         await client.close()
         raise
@@ -208,10 +314,8 @@ async def create_service(tg_id: int, plan_id: int, custom_name: str = "") -> dic
                 total_gb=plan_gb, expire_at=expire_at, status="active",
             )
             s.add(svc)
-            # افزایش شمارنده کاربران فعال پنل
-            p = s.query(Panel).filter_by(id=panel.id).first()
-            p.active_clients = (p.active_clients or 0) + 1
             s.flush()
+            _recount_panel(s, panel.id)
             svc_id = svc.id
     except Exception:
         # ثبت در دیتابیس شکست خورد؛ کلاینتی که روی پنل ساخته شده را حذف کن تا
@@ -239,7 +343,13 @@ def _select_any_active_panel() -> Optional[Panel]:
         panels = s.query(Panel).filter(Panel.is_active.is_(True)).all()
         if not panels:
             return None
-        panels.sort(key=lambda p: (p.active_clients or 0) / max(1, p.capacity or 1))
+        counts = {p.id: _recount_panel(s, p.id) for p in panels}
+        panels = [p for p in panels
+                  if not (p.capacity and p.capacity > 0
+                          and counts[p.id] >= p.capacity)]
+        if not panels:
+            return None
+        panels.sort(key=lambda p: counts[p.id] / max(1, p.capacity or 1))
         chosen = panels[0]
         s.expunge(chosen)
         return chosen
@@ -281,6 +391,7 @@ async def create_free_trial(tg_id: int) -> dict:
     if not panel:
         raise RuntimeError("هیچ سرور فعالی برای تست رایگان موجود نیست")
 
+    _ensure_capacity(panel)
     email = _gen_email(tg_id, "trial")
     client = make_client_from_panel(panel)
     try:
@@ -290,8 +401,9 @@ async def create_free_trial(tg_id: int) -> dict:
             total_mb=ft_mb,
             expire_hours=ft_hours,
             extra_inbound_ids=panel.active_inbound_ids,
+            limit_ip=_panel_limit_ip(panel),
         )
-        sub_link = await client.build_sub_link(panel.inbound_id, res["uuid"], email)
+        sub_link = await client.build_sub_link(panel.inbound_id, res["uuid"], email, sub_id=res.get("subId"))
     except Exception:
         await client.close()
         raise
@@ -308,8 +420,8 @@ async def create_free_trial(tg_id: int) -> dict:
                 total_gb=0, expire_at=expire_at, status="active", is_trial=True,
             )
             s.add(svc)
-            p = s.query(Panel).filter_by(id=panel.id).first()
-            p.active_clients = (p.active_clients or 0) + 1
+            s.flush()
+            _recount_panel(s, panel.id)
             u = s.query(User).filter_by(id=user_id).first()
             u.free_trials_used = (u.free_trials_used or 0) + 1
             s.flush()
@@ -355,6 +467,7 @@ async def create_reward_service(tg_id: int, gb: int = 60, days: int = 30,
     if not panel:
         raise RuntimeError("هیچ سرور فعالی برای ساخت سرویس پاداش موجود نیست")
 
+    _ensure_capacity(panel)
     email = _gen_email(tg_id, label)
     client = make_client_from_panel(panel)
     try:
@@ -364,8 +477,9 @@ async def create_reward_service(tg_id: int, gb: int = 60, days: int = 30,
             total_gb=gb,
             expire_days=days,
             extra_inbound_ids=panel.active_inbound_ids,
+            limit_ip=_panel_limit_ip(panel),
         )
-        sub_link = await client.build_sub_link(panel.inbound_id, res["uuid"], email)
+        sub_link = await client.build_sub_link(panel.inbound_id, res["uuid"], email, sub_id=res.get("subId"))
     except Exception:
         await client.close()
         raise
@@ -385,9 +499,8 @@ async def create_reward_service(tg_id: int, gb: int = 60, days: int = 30,
                 is_trial=False,
             )
             s.add(svc)
-            p = s.query(Panel).filter_by(id=panel.id).first()
-            p.active_clients = (p.active_clients or 0) + 1
             s.flush()
+            _recount_panel(s, panel.id)
             svc_id = svc.id
     except Exception:
         try:
@@ -419,6 +532,7 @@ async def create_volume_service(tg_id: int, panel_id: int, total_gb: int,
         panel_obj = panel
         s.expunge_all()
 
+    _ensure_capacity(panel_obj)
     email = _gen_email(tg_id, custom_name, fallback=f"vol{total_gb}gb")
     client = make_client_from_panel(panel_obj)
     try:
@@ -428,8 +542,9 @@ async def create_volume_service(tg_id: int, panel_id: int, total_gb: int,
             total_gb=total_gb,
             expire_days=expire_days,
             extra_inbound_ids=panel_obj.active_inbound_ids,
+            limit_ip=_panel_limit_ip(panel_obj),
         )
-        sub_link = await client.build_sub_link(panel_obj.inbound_id, res["uuid"], email)
+        sub_link = await client.build_sub_link(panel_obj.inbound_id, res["uuid"], email, sub_id=res.get("subId"))
     except Exception:
         await client.close()
         raise
@@ -449,9 +564,8 @@ async def create_volume_service(tg_id: int, panel_id: int, total_gb: int,
                 total_gb=total_gb, expire_at=expire_at, status="active",
             )
             s.add(svc)
-            p = s.query(Panel).filter_by(id=panel_id).first()
-            p.active_clients = (p.active_clients or 0) + 1
             s.flush()
+            _recount_panel(s, panel_id)
             svc_id = svc.id
     except Exception:
         try:
@@ -471,8 +585,47 @@ async def create_volume_service(tg_id: int, panel_id: int, total_gb: int,
     }
 
 
-async def renew_service(service_id: int) -> dict:
-    """تمدید سرویس بر اساس پلن فعلی (ریست حجم + تمدید زمان)"""
+async def _panel_apply(client, panel_obj, uuid, email, total_gb,
+                       expire_at, sub_link) -> bool:
+    """تغییر حجم/انقضا/فعال‌سازی روی پنل؛ اگر کلاینت روی پنل نبود (حذف‌شده
+    بعد از مهلت یا دستی) با همان email/uuid/subId دوباره ساخته می‌شود.
+    خروجی: آیا بازسازی شد؟ خطای پنل raise می‌شود و DB دست نمی‌خورد."""
+    expire_ms = int(expire_at.timestamp() * 1000) if expire_at else 0
+    try:
+        await client.update_client(
+            panel_obj.inbound_id, uuid, email, total_gb=total_gb,
+            expire_at_ms=expire_ms, enable=True,
+            limit_ip=_panel_limit_ip(panel_obj))
+        return False
+    except XUIError as e:
+        if not e.not_found:
+            raise
+    await client.add_client(
+        inbound_id=panel_obj.inbound_id, email=email, total_gb=total_gb,
+        expire_at_ms=expire_ms, limit_ip=_panel_limit_ip(panel_obj),
+        extra_inbound_ids=panel_obj.active_inbound_ids,
+        client_uuid=uuid or None, sub_id=_sub_id_from_link(sub_link))
+    return True
+
+
+async def renew_service(service_id: int, source: str = "manual",
+                        _already_locked: bool = False) -> dict:
+    """تمدید سرویس بر اساس پلن فعلی (ریست حجم + تمدید زمان).
+    انقضای جدید = max(now, انقضای قبلی) + روزهای پلن؛ اول پنل تأیید
+    می‌کند، بعد DB عوض می‌شود. source="auto" ضدتکرار دارد."""
+    if _already_locked:
+        return await _renew_service_locked(service_id, source)
+    async with service_lock(service_id):
+        return await _renew_service_locked(service_id, source)
+
+
+async def _renew_service_locked(service_id: int, source: str) -> dict:
+    if source == "auto" and recently_auto_renewed(service_id):
+        with get_session() as s:
+            svc = s.query(Service).filter_by(id=service_id).first()
+            return {"service_id": service_id,
+                    "expire_at": svc.expire_at if svc else None,
+                    "deduplicated": True}
     with get_session() as s:
         svc = s.query(Service).filter_by(id=service_id).first()
         if not svc:
@@ -484,62 +637,84 @@ async def renew_service(service_id: int) -> dict:
         if not plan:
             raise ValueError("این سرویس پلن ندارد و قابل تمدید خودکار نیست (تست رایگان یا پاداش)")
         uuid, email = svc.client_uuid, svc.client_email
-        gb, days, inbound = plan.gb, plan.days, panel.inbound_id
+        gb, days = plan.gb, plan.days
+        old_expire, sub_link = svc.expire_at, svc.sub_link
         panel_obj = panel
+        s.expunge(panel_obj)
 
+    new_expire = compute_renew_expiry(old_expire, days)
     client = make_client_from_panel(panel_obj)
     try:
-        await client.update_client(inbound, uuid, email, gb, days, enable=True,
-                                   extra_inbound_ids=panel_obj.active_inbound_ids)
-        await client.reset_client_traffic(inbound, email)
+        recreated = await _panel_apply(client, panel_obj, uuid, email, gb,
+                                       new_expire, sub_link)
+        if not recreated:
+            # ریست حجم تمدید؛ اگر پنل رد کند خطا بالا می‌آید و DB عوض نمی‌شود
+            await client.reset_client_traffic(panel_obj.inbound_id, email)
     finally:
         await client.close()
 
-    new_expire = None
-    if days > 0:
-        new_expire = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=days)
     with get_session() as s:
         svc = s.query(Service).filter_by(id=service_id).first()
         svc.expire_at = new_expire
         svc.status = "active"
         svc.notified_traffic = False
         svc.notified_expiry = False
+        s.flush()
+        _recount_panel(s, svc.panel_id)
+    if source == "auto":
+        _last_auto_renew[int(service_id)] = time.monotonic()
     return {"service_id": service_id, "expire_at": new_expire}
 
 
 async def upgrade_service(service_id: int, new_plan_id: int) -> dict:
-    """ارتقاء سرویس به پلن جدید"""
-    with get_session() as s:
-        svc = s.query(Service).filter_by(id=service_id).first()
-        plan = s.query(Plan).filter_by(id=new_plan_id).first()
-        panel = s.query(Panel).filter_by(id=svc.panel_id).first()
-        if not (svc and plan and panel):
-            raise ValueError("اطلاعات نامعتبر")
-        uuid, email = svc.client_uuid, svc.client_email
-        gb, days, inbound = plan.gb, plan.days, panel.inbound_id
-        panel_obj = panel
+    """ارتقاء سرویس به پلن جدید. قیمت ارتقاء فقط اختلاف دو پلن است، پس
+    زمان باقی‌مانده حفظ می‌شود (ریست انقضا به now+روزها تمدید رایگان بود)؛
+    سرویس منقضی‌شده با ارتقاء یک دوره‌ی کامل از الان می‌گیرد."""
+    async with service_lock(service_id):
+        with get_session() as s:
+            svc = s.query(Service).filter_by(id=service_id).first()
+            plan = s.query(Plan).filter_by(id=new_plan_id).first()
+            panel = s.query(Panel).filter_by(id=svc.panel_id).first() if svc else None
+            if not (svc and plan and panel):
+                raise ValueError("اطلاعات نامعتبر")
+            uuid, email = svc.client_uuid, svc.client_email
+            gb, days = plan.gb, plan.days
+            old_expire, sub_link = svc.expire_at, svc.sub_link
+            panel_obj = panel
+            s.expunge(panel_obj)
 
-    client = make_client_from_panel(panel_obj)
-    try:
-        await client.update_client(inbound, uuid, email, gb, days, enable=True,
-                                   extra_inbound_ids=panel_obj.active_inbound_ids)
-    finally:
-        await client.close()
-    new_expire = None
-    if days > 0:
-        new_expire = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=days)
-    with get_session() as s:
-        svc = s.query(Service).filter_by(id=service_id).first()
-        svc.plan_id = new_plan_id
-        svc.total_gb = gb
-        svc.expire_at = new_expire
-        svc.status = "active"
-    return {"service_id": service_id, "plan_id": new_plan_id}
+        now = dt.datetime.now(dt.timezone.utc)
+        old = _aware(old_expire)
+        if not days or days <= 0:
+            new_expire = None
+        elif old and old > now:
+            new_expire = old
+        else:
+            new_expire = now + dt.timedelta(days=days)
+
+        client = make_client_from_panel(panel_obj)
+        try:
+            await _panel_apply(client, panel_obj, uuid, email, gb,
+                               new_expire, sub_link)
+        finally:
+            await client.close()
+
+        with get_session() as s:
+            svc = s.query(Service).filter_by(id=service_id).first()
+            svc.plan_id = new_plan_id
+            svc.total_gb = gb
+            svc.expire_at = new_expire
+            svc.status = "active"
+            s.flush()
+            _recount_panel(s, svc.panel_id)
+        return {"service_id": service_id, "plan_id": new_plan_id}
 
 
 async def sync_service_status(service_id: int) -> str:
-    """وضعیت لحظه‌ای سرویس را از پنل می‌خواند و اگر منقضی/غیرفعال بود
-    فوراً در دیتابیس status='expired' ثبت می‌کند؛ بدون انتظار برای جاب دوره‌ای."""
+    """وضعیت لحظه‌ای سرویس را از پنل می‌خواند و اگر زمانش گذشته یا حجمش
+    تمام شده فوراً در دیتابیس status='expired' ثبت می‌کند (غیرفعال‌سازی
+    دستی ادمین به‌تنهایی سرویس را منقضی نمی‌کند). حذف از پنل اینجا اتفاق
+    نمی‌افتد؛ بعد از مهلت GRACE_DAYS با جاب حذف است."""
     with get_session() as s:
         svc = s.query(Service).filter_by(id=service_id).first()
         if not svc or svc.status != "active":
@@ -547,15 +722,15 @@ async def sync_service_status(service_id: int) -> str:
         panel = s.query(Panel).filter_by(id=svc.panel_id).first()
         email = svc.client_email
         expire_at = svc.expire_at
+        if panel is not None:
+            s.expunge(panel)
 
     now = dt.datetime.now(dt.timezone.utc)
-    exp = expire_at
-    if exp and exp.tzinfo is None:
-        exp = exp.replace(tzinfo=dt.timezone.utc)
+    exp = _aware(expire_at)
     expired_by_time = bool(exp and exp < now)
 
-    disabled_on_panel = False
-    if panel is not None:
+    quota_exhausted = False
+    if panel is not None and not expired_by_time:
         client = make_client_from_panel(panel)
         try:
             obj = await client.get_client_traffic(email)
@@ -563,13 +738,16 @@ async def sync_service_status(service_id: int) -> str:
             obj = None
         finally:
             await client.close()
-        disabled_on_panel = bool(obj and obj.get("enable") is False)
+        if obj and obj.get("total"):
+            quota_exhausted = (obj.get("up", 0) + obj.get("down", 0)) >= obj["total"]
 
-    if expired_by_time or disabled_on_panel:
+    if expired_by_time or quota_exhausted:
         with get_session() as s:
             svc = s.query(Service).filter_by(id=service_id).first()
             if svc and svc.status == "active":
                 svc.status = "expired"
+                s.flush()
+                _recount_panel(s, svc.panel_id)
         return "expired"
     return "active"
 
@@ -673,7 +851,9 @@ def get_traffic_history(service_id: int, days: int = 14) -> list[dict]:
 
 
 async def delete_service(service_id: int) -> dict:
-    """حذف کامل یک سرویس توسط ادمین: حذف کلاینت از پنل + علامت‌گذاری deleted در دیتابیس."""
+    """حذف کامل یک سرویس توسط ادمین: اول حذف از پنل، فقط بعد از تأیید پنل
+    علامت‌گذاری deleted در دیتابیس. خطای پنل raise می‌شود و رکورد می‌ماند
+    (موفقیت الکی نداریم)."""
     with get_session() as s:
         svc = s.query(Service).filter_by(id=service_id).first()
         if not svc:
@@ -682,44 +862,35 @@ async def delete_service(service_id: int) -> dict:
         email, inbound = svc.client_email, (panel.inbound_id if panel else 1)
         panel_obj = panel
         already_gone = svc.status == "deleted"
+        if panel_obj is not None:
+            s.expunge(panel_obj)
 
     if panel_obj and not already_gone:
+        client = make_client_from_panel(panel_obj)
         try:
-            client = make_client_from_panel(panel_obj)
             await client.delete_client(inbound, email)
-        except Exception:
-            # حتی اگر حذف از پنل خطا داد، رکورد دیتابیس را علامت‌گذاری می‌کنیم
-            pass
+        finally:
+            await client.close()
 
     with get_session() as s:
         svc = s.query(Service).filter_by(id=service_id).first()
         if svc and svc.status != "deleted":
             svc.status = "deleted"
-            p = s.query(Panel).filter_by(id=svc.panel_id).first()
-            if p and (p.active_clients or 0) > 0:
-                p.active_clients -= 1
+            s.flush()
+            _recount_panel(s, svc.panel_id)
     return {"service_id": service_id, "status": "deleted"}
 
 
 async def disable_or_delete_expired(delete: bool = False, trial_only: bool = False) -> int:
-    """قطع (یا حذف نهایی) خودکار سرویس‌های منقضی. خروجی: تعداد پردازش‌شده.
+    """قطع (یا حذف نهایی بعد از مهلت) خودکار سرویس‌های منقضی. خروجی: تعداد.
 
-    دو مرحله‌ی جدا:
-    - delete=False (هر چند دقیقه): سرویس‌های `active`ی که زمانشان گذشته را
-      `expired` می‌کند و روی پنل غیرفعال (enable=False) می‌کند. شمارنده‌ی
-      ظرفیت پنل همین‌جا یک‌بار کم می‌شود.
-    - delete=True: سرویس‌هایی که از قبل `expired` شده‌اند را واقعاً از پنل
-      حذف می‌کند و وضعیت را `deleted` می‌کند. شمارنده‌ی ظرفیت پنل قبلاً در
-      مرحله‌ی expired کم شده، پس اینجا دوباره کم نمی‌شود.
-
-    نکته‌ی مهم: مرحله‌ی حذف باید سراغ سرویس‌های `expired` برود، نه `active` —
-    چون تا وقتی جاب چند‌دقیقه‌ای زودتر آن‌ها را expired کرده، دیگر با فیلتر
-    `active` توسط جاب حذف پیدا نمی‌شدند و هیچ‌وقت واقعاً حذف نمی‌شدند.
-
-    trial_only=True: فقط سرویس‌های تست رایگان را هدف می‌گیرد — برای اجرای
-    یک جاب حذف سریع‌تر و جداگانه مخصوص تست‌ها (که دلیلی ندارد ۲۴ ساعت در
-    آمار/لیست بمانند)، جدا از جاب روزانه‌ی همه‌ی سرویس‌های دیگر.
-    """
+    - delete=False (هر چند دقیقه): سرویس `active`ی که زمانش گذشته یا حجمش
+      تمام شده را روی پنل غیرفعال (فقط enable=False، بقیه‌ی فیلدها حفظ) و
+      در DB `expired` می‌کند. حذف نمی‌کند.
+    - delete=True: فقط سرویس `expired`ی که GRACE_DAYS از انقضایش گذشته را
+      واقعاً از پنل حذف و `deleted` می‌کند؛ بقیه در مهلت می‌مانند تا تمدید
+      ممکن باشد. اتمام حجم هم همین مسیر را می‌رود (حذف فوری ندارد).
+    trial_only=True: فقط تست‌های رایگان (مهلت برای آن‌ها هم اعمال می‌شود)."""
     now = dt.datetime.now(dt.timezone.utc)
     count = 0
     source_status = "expired" if delete else "active"
@@ -729,47 +900,59 @@ async def disable_or_delete_expired(delete: bool = False, trial_only: bool = Fal
             q = q.filter(Service.is_trial.is_(True))
         services = q.all()
         if delete:
-            # همه‌ی سرویس‌های expired باید حذف نهایی شوند (بدون شرط زمانی
-            # دوباره، چون از قبل به‌عنوان منقضی علامت خورده‌اند)
-            targets = [svc.id for svc in services]
+            targets = [svc.id for svc in services
+                       if should_delete_expired(svc.expire_at, now)]
         else:
-            targets = []
-            for svc in services:
-                exp = svc.expire_at
-                if exp and exp.tzinfo is None:
-                    exp = exp.replace(tzinfo=dt.timezone.utc)
-                if exp and exp < now:
-                    targets.append(svc.id)
+            targets = [svc.id for svc in services]  # زمان/حجم در حلقه چک می‌شود
     for sid in targets:
         try:
             with get_session() as s:
                 svc = s.query(Service).filter_by(id=sid).first()
-                panel = s.query(Panel).filter_by(id=svc.panel_id).first()
-                if not panel:
-                    # پنل حذف شده — فقط وضعیت در دیتابیس به‌روز می‌شود
-                    svc.status = "deleted" if delete else "expired"
-                    count += 1
+                if not svc or svc.status != source_status:
                     continue
-                uuid, email, inbound = svc.client_uuid, svc.client_email, panel.inbound_id
-                gb = svc.total_gb
+                panel = s.query(Panel).filter_by(id=svc.panel_id).first()
+                uuid, email = svc.client_uuid, svc.client_email
+                expire_at, total_gb = svc.expire_at, svc.total_gb
                 panel_obj = panel
-            client = make_client_from_panel(panel_obj)
-            try:
-                if delete:
-                    await client.delete_client(inbound, email)
-                else:
-                    await client.set_client_enable(inbound, uuid, email, gb, 0, enable=False)
-            finally:
-                await client.close()
+                if panel_obj is not None:
+                    s.expunge(panel_obj)
+            if not delete:
+                exp = _aware(expire_at)
+                time_expired = bool(exp and exp < now)
+                if not time_expired:
+                    # اتمام حجم: فقط وقتی پنل مصرف >= سقف را تأیید کند
+                    if not panel_obj or not total_gb:
+                        continue
+                    client = make_client_from_panel(panel_obj)
+                    try:
+                        obj = await client.get_client_traffic(email)
+                    finally:
+                        await client.close()
+                    if not obj or not obj.get("total") or \
+                            (obj.get("up", 0) + obj.get("down", 0)) < obj["total"]:
+                        continue
+            if panel_obj:
+                client = make_client_from_panel(panel_obj)
+                try:
+                    if delete:
+                        await client.delete_client(panel_obj.inbound_id, email)
+                    else:
+                        try:
+                            await client.set_client_enable(
+                                panel_obj.inbound_id, uuid, email, enable=False)
+                        except XUIError as e:
+                            if not e.not_found:
+                                raise
+                            # کلاینت روی پنل نیست؛ فقط وضعیت DB به‌روز می‌شود
+                finally:
+                    await client.close()
             with get_session() as s:
                 svc = s.query(Service).filter_by(id=sid).first()
-                svc.status = "deleted" if delete else "expired"
-                if not delete:
-                    # ظرفیت پنل فقط یک‌بار، همین‌جا (هنگام expired شدن) کم می‌شود.
-                    p = s.query(Panel).filter_by(id=svc.panel_id).first()
-                    if p and (p.active_clients or 0) > 0:
-                        p.active_clients -= 1
-            count += 1
+                if svc and svc.status == source_status:
+                    svc.status = "deleted" if delete else "expired"
+                    s.flush()
+                    _recount_panel(s, svc.panel_id)
+                    count += 1
         except Exception:
             continue
     return count

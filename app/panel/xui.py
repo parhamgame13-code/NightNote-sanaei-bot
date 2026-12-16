@@ -40,9 +40,11 @@
 from __future__ import annotations
 
 import base64
+import os
 import random
 import re
 import json
+import secrets
 import time
 import uuid as uuidlib
 from typing import Any, Dict, List, Optional
@@ -52,21 +54,50 @@ import aiohttp
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
 
+# سقف اندازه‌ی پاسخ پنل/ساب — جلوگیری از خواندن نامحدود (پاسخ خراب/خصمانه).
+MAX_PANEL_RESPONSE_BYTES = 5 * 1024 * 1024
+MAX_SUB_RESPONSE_BYTES = 2 * 1024 * 1024
+MAX_LOGIN_PAGE_BYTES = 1024 * 1024
+
+
+async def _read_capped(resp, limit: int) -> str:
+    """بدنه‌ی پاسخ را حداکثر تا limit بایت می‌خواند؛ بیشتر از آن خطاست."""
+    raw = await resp.content.read(limit + 1)
+    if len(raw) > limit:
+        raise XUIError(f"پاسخ پنل بیش از حد بزرگ است (>{limit} بایت)")
+    return raw.decode("utf-8", "ignore")
+
+
+def new_sub_id() -> str:
+    """subId تصادفی و قوی (>=۱۶ کاراکتر آنتروپی)، مستقل از email."""
+    return secrets.token_urlsafe(18)
+
+
+def new_client_password() -> str:
+    """پسورد کلاینت trojan/shadowsocks (و فیلد password بقیه‌ی پروتکل‌ها)."""
+    return secrets.token_urlsafe(18)
+
 
 class XUIError(Exception):
-    pass
+    """خطای پنل. status=کد HTTP (اگر هست)، not_found=کلاینت روی پنل نیست."""
+
+    def __init__(self, message: str, status: Optional[int] = None,
+                 not_found: bool = False):
+        super().__init__(message)
+        self.status = status
+        self.not_found = not_found
 
 
 class XUIClient:
     def __init__(self, base_url: str, username: str = "", password: str = "",
-                 sni: str = "", token: str = "", verify_ssl: bool = False):
+                 sni: str = "", token: str = "", verify_ssl: bool = True):
         self.base_url = base_url.rstrip("/")
         self.username = username
         self.password = password
         self.sni = sni
         self.token = (token or "").strip()
-        # اگر True باشد گواهی SSL پنل بررسی می‌شود (برای دامنه‌ی واقعی با گواهی معتبر).
-        # برای گواهی self-signed مقدار False بماند (پیش‌فرض).
+        # پیش‌فرض: بررسی گواهی SSL. فقط برای پنل self-signed به‌صورت صریح
+        # (تنظیم همان پنل یا PANEL_VERIFY_SSL=0) خاموش شود.
         self.verify_ssl = bool(verify_ssl)
         self._cookie: Optional[str] = None
         self._csrf: Optional[str] = None
@@ -79,7 +110,7 @@ class XUIClient:
     async def _fetch_csrf(self, session: aiohttp.ClientSession):
         """صفحه‌ی پنل را می‌گیرد و (csrf, cookie) را برمی‌گرداند."""
         async with session.get(f"{self.base_url}/", headers={"User-Agent": UA}) as resp:
-            html = await resp.text()
+            html = await _read_capped(resp, MAX_LOGIN_PAGE_BYTES)
             cookies = resp.headers.getall("Set-Cookie", [])
             cookie = "; ".join(c.split(";")[0] for c in cookies) if cookies else None
         m = re.search(r'name="csrf-token" content="([^"]+)"', html)
@@ -98,7 +129,7 @@ class XUIClient:
                              headers={"Accept": "application/json", "User-Agent": UA}) as resp:
                 if resp.status != 200:
                     return None
-                data = await resp.json(content_type=None)
+                data = json.loads(await _read_capped(resp, MAX_PANEL_RESPONSE_BYTES))
             return ((data or {}).get("info") or {}).get("version")
         except Exception:
             return None
@@ -119,12 +150,17 @@ class XUIClient:
             json={"username": self.username, "password": self.password},
             headers=headers,
         ) as resp:
-            data = await resp.json(content_type=None)
+            raw = await _read_capped(resp, MAX_PANEL_RESPONSE_BYTES)
+            try:
+                data = json.loads(raw) if raw else None
+            except json.JSONDecodeError:
+                data = None
             new_cookies = resp.headers.getall("Set-Cookie", [])
             if new_cookies:
                 cookie = "; ".join(c.split(";")[0] for c in new_cookies)
-            if not data.get("success"):
-                msg = data.get("msg") or ""
+            if resp.status >= 400 or not isinstance(data, dict) or not data.get("success"):
+                data = data if isinstance(data, dict) else {}
+                msg = str(data.get("msg") or "")
                 hint = ""
                 # از v3.4.0 به بعد، اگر 2FA روی اکانت پنل فعال باشد، لاگین با
                 # یوزر/پس به‌تنهایی رد می‌شود؛ چون این کلاینت نمی‌تواند کد 2FA
@@ -172,31 +208,47 @@ class XUIClient:
     async def __aexit__(self, *exc) -> None:
         await self.close()
 
-    async def _request(self, method: str, path: str, allow_404: bool = False, **kw) -> Dict[str, Any]:
+    async def _request(self, method: str, path: str, allow_404: bool = False,
+                       allow_failure: bool = False, **kw) -> Dict[str, Any]:
+        """درخواست به پنل. هر پاسخ غیر 2xx، بدنه‌ی خراب، یا success:false
+        خطای XUIError می‌دهد — مگر allow_failure/allow_404 صریح (فقط خواندنی‌ها
+        مثل ترافیک که «نبودن کلاینت» برایشان حالت عادی است). هیچ عملیات
+        تغییردهنده‌ای نباید success:false را موفقیت حساب کند."""
         s = await self._get_session()
         await self._ensure_login(s)
         url = f"{self.base_url}{path}"
-        async with s.request(method, url, headers=self._headers(), **kw) as resp:
-            raw = await resp.text()
-            # اگر سشن منقضی شده بود یک بار دوباره لاگین کن
-            if resp.status in (401, 403) and not self.token:
-                self._cookie = self._csrf = None
-                await self._ensure_login(s)
-                async with s.request(method, url, headers=self._headers(), **kw) as resp2:
-                    raw = await resp2.text()
-                    resp = resp2
-            if allow_404 and resp.status == 404:
-                return {"success": False, "msg": "404"}
-            try:
-                data = json.loads(raw) if raw else None
-            except json.JSONDecodeError:
-                data = None
-            if not isinstance(data, dict):
-                snippet = (raw or "(پاسخ خالی)")[:200]
-                raise XUIError(
-                    f"پاسخ نامعتبر از پنل برای {path} (HTTP {resp.status}): {snippet}"
-                )
-            return data
+
+        async def _once():
+            async with s.request(method, url, headers=self._headers(), **kw) as resp:
+                return resp.status, await _read_capped(resp, MAX_PANEL_RESPONSE_BYTES)
+
+        status, raw = await _once()
+        # اگر سشن منقضی شده بود یک بار دوباره لاگین کن
+        if status in (401, 403) and not self.token:
+            self._cookie = self._csrf = None
+            await self._ensure_login(s)
+            status, raw = await _once()
+        if allow_404 and status == 404:
+            return {"success": False, "msg": "404"}
+        try:
+            data = json.loads(raw) if raw else None
+        except json.JSONDecodeError:
+            data = None
+        if not isinstance(data, dict):
+            snippet = (raw or "(پاسخ خالی)")[:200]
+            raise XUIError(
+                f"پاسخ نامعتبر از پنل برای {path} (HTTP {status}): {snippet}",
+                status=status)
+        if status >= 400 or data.get("success") is False:
+            if allow_failure:
+                return data
+            msg = str(data.get("msg") or f"HTTP {status}")
+            raise XUIError(f"پنل درخواست را رد کرد ({path}): {msg}",
+                           status=status,
+                           not_found=bool(re.search(
+                               r"not\s*found|no such|does not exist|یافت نشد",
+                               msg, re.I)))
+        return data
 
     # ---------- API عمومی ----------
     async def test_connection(self) -> bool:
@@ -208,16 +260,79 @@ class XUIClient:
 
     async def list_inbounds(self) -> List[Dict[str, Any]]:
         data = await self._request("GET", "/panel/api/inbounds/list")
-        if not data.get("success"):
-            raise XUIError(data.get("msg", "خطا در دریافت inboundها"))
-        return data.get("obj", [])
+        obj = data.get("obj")
+        if obj is None:
+            return []
+        if not isinstance(obj, list):
+            raise XUIError("پاسخ نامعتبر پنل برای لیست inboundها")
+        return [ib for ib in obj if isinstance(ib, dict)]
+
+    # ---------- پارس inbound / کلاینت موجود ----------
+    @staticmethod
+    def _json_obj(raw: Any) -> Dict[str, Any]:
+        if isinstance(raw, dict):
+            return raw
+        if isinstance(raw, (str, bytes, bytearray)) and raw:
+            try:
+                parsed = json.loads(raw)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                return {}
+            return parsed if isinstance(parsed, dict) else {}
+        return {}
+
+    @classmethod
+    def _inbound_clients(cls, ib: Dict[str, Any]) -> List[Dict[str, Any]]:
+        clients = cls._json_obj(ib.get("settings")).get("clients") or []
+        return [c for c in clients if isinstance(c, dict)]
+
+    @classmethod
+    def _find_in_inbounds(cls, inbounds, email: str):
+        """[(inbound, client_copy), ...] برای همه‌ی inboundهایی که این email را دارند."""
+        found = []
+        for ib in inbounds:
+            for c in cls._inbound_clients(ib):
+                if c.get("email") == email:
+                    found.append((ib, dict(c)))
+                    break
+        return found
+
+    @classmethod
+    def _vision_ok(cls, ib: Dict[str, Any]) -> bool:
+        """flow=xtls-rprx-vision فقط برای vless روی tcp با tls/reality معتبر است."""
+        if str(ib.get("protocol") or "").lower() != "vless":
+            return False
+        stream = cls._json_obj(ib.get("streamSettings"))
+        network = str(stream.get("network") or "tcp").lower()
+        security = str(stream.get("security") or "none").lower()
+        return network in ("tcp", "raw") and security in ("tls", "reality")
+
+    @classmethod
+    def _flow_for(cls, inbounds, inbound_ids, requested: Optional[str]) -> str:
+        """flow نهایی: vision فقط وقتی همه‌ی inboundهای هدف آن را پشتیبانی کنند؛
+        در غیر این صورت خالی (trojan/ss/vmess/ws/grpc/... با vision خراب می‌شوند)."""
+        if requested is not None and requested != "xtls-rprx-vision":
+            return requested or ""
+        by_id = {}
+        for ib in inbounds:
+            try:
+                by_id[int(ib.get("id"))] = ib
+            except (TypeError, ValueError):
+                continue
+        targets = [by_id[i] for i in inbound_ids if i in by_id]
+        if targets and len(targets) == len(set(inbound_ids)) and all(
+                cls._vision_ok(ib) for ib in targets):
+            return "xtls-rprx-vision"
+        return ""
 
     def _build_client(self, client_uuid, email, total_gb, expire_days,
                       flow, enable=True, total_mb=None, expire_hours=None,
-                      limit_ip=0):
-        # محاسبه‌ی زمان انقضا: ساعت بر روز اولویت دارد (برای تست رایگان)
+                      limit_ip=0, sub_id=None, password=None, expire_at_ms=None):
+        # محاسبه‌ی زمان انقضا: expire_at_ms مطلق بر ساعت/روز اولویت دارد
+        # (تمدید: max(now, انقضای قبلی)+روزها)، بعد ساعت (تست رایگان)، بعد روز.
         expiry_ms = 0
-        if expire_hours and expire_hours > 0:
+        if expire_at_ms is not None:
+            expiry_ms = int(expire_at_ms or 0)
+        elif expire_hours and expire_hours > 0:
             expiry_ms = int((time.time() + expire_hours * 3600) * 1000)
         elif expire_days and expire_days > 0:
             expiry_ms = int((time.time() + expire_days * 86400) * 1000)
@@ -228,9 +343,14 @@ class XUIClient:
             total_bytes = int(total_gb) * 1024 ** 3 if total_gb else 0
         return {
             "id": client_uuid,
+            # trojan/shadowsocks با password وصل می‌شوند نه uuid؛ همیشه ست می‌شود
+            # تا کلاینت روی هر inboundای (چند-اینباندی) کار کند.
+            "password": password or new_client_password(),
             "email": email,
-            "subId": email,            # subId = email تا لینک ساب قابل ساخت باشد
-            "flow": flow,
+            # subId رندوم و مستقل از email (قبلاً =email و قابل حدس بود).
+            # لینک ساب از روی همین subId ساخته و در DB ذخیره می‌شود.
+            "subId": sub_id or new_sub_id(),
+            "flow": flow or "",
             "limitIp": int(limit_ip or 0),
             "totalGB": total_bytes,
             "expiryTime": expiry_ms,
@@ -246,11 +366,15 @@ class XUIClient:
         email: str,
         total_gb: int = 0,
         expire_days: int = 0,
-        flow: str = "xtls-rprx-vision",
+        flow: Optional[str] = "xtls-rprx-vision",
         total_mb: Optional[int] = None,
         expire_hours: Optional[float] = None,
         limit_ip: int = 0,
         extra_inbound_ids: Optional[List[int]] = None,
+        client_uuid: Optional[str] = None,
+        sub_id: Optional[str] = None,
+        password: Optional[str] = None,
+        expire_at_ms: Optional[int] = None,
     ) -> Dict[str, Any]:
         """ساخت کلاینت جدید روی inbound مشخص.
         total_gb=0 یعنی نامحدود، expire_days=0 یعنی بدون انقضا.
@@ -259,53 +383,96 @@ class XUIClient:
         extra_inbound_ids: اگر داده شود، همان کلاینت (همان uuid/email) علاوه بر
         inbound_id اصلی، روی این inbound های اضافه هم ساخته می‌شود (همه در یک
         درخواست) — برای پنل‌هایی که چند inbound/لوکیشن قابل‌فروش دارند."""
-        client_uuid = str(uuidlib.uuid4())
-        client, expiry_ms = self._build_client(
-            client_uuid, email, total_gb, expire_days, flow,
-            total_mb=total_mb, expire_hours=expire_hours, limit_ip=limit_ip,
-        )
+        client_uuid = client_uuid or str(uuidlib.uuid4())
         inbound_ids = [int(inbound_id)]
         for extra in (extra_inbound_ids or []):
             extra = int(extra)
             if extra not in inbound_ids:
                 inbound_ids.append(extra)
+        # flow فقط وقتی روی همه‌ی inboundهای هدف معتبر است (vless+tcp+tls/reality)
+        inbounds = await self.list_inbounds()
+        client, expiry_ms = self._build_client(
+            client_uuid, email, total_gb, expire_days,
+            self._flow_for(inbounds, inbound_ids, flow),
+            total_mb=total_mb, expire_hours=expire_hours, limit_ip=limit_ip,
+            sub_id=sub_id, password=password, expire_at_ms=expire_at_ms,
+        )
         # این پنل کلاینت‌ها را به‌صورت Entity مستقل زیر /panel/api/clients مدیریت می‌کند
         # (طبق مستندات Swagger زنده‌ی خودِ پنل)، نه زیر /panel/api/inbounds.
         body = {"client": client, "inboundIds": inbound_ids}
-        data = await self._request("POST", "/panel/api/clients/add", json=body)
-        if not data.get("success"):
-            raise XUIError(data.get("msg", "ساخت کلاینت ناموفق بود"))
+        await self._request("POST", "/panel/api/clients/add", json=body)
         return {"uuid": client_uuid, "email": email,
-                "expiry_ms": expiry_ms, "subId": email}
+                "expiry_ms": expiry_ms, "subId": client["subId"],
+                "password": client["password"]}
+
+    async def _post_client_update(self, email: str, client: Dict[str, Any],
+                                  attach_inbound_ids=None) -> None:
+        """POST clients/update/{email}. inboundIds فقط وقتی فرستاده می‌شود که
+        واقعاً لازم باشد کلاینت به inboundای وصل شود — فرستادن همیشگی‌اش ممکن
+        است روی پنل جدید کلاینت را از inboundهای دیگر جدا کند."""
+        body: Dict[str, Any] = {"client": client}
+        if attach_inbound_ids:
+            body["inboundIds"] = [int(i) for i in attach_inbound_ids]
+        await self._request("POST", f"/panel/api/clients/update/{email}", json=body)
+
+    async def _read_client(self, email: str):
+        """(inbounds, [(inbound, client), ...]) — کلاینت فعلی از روی خود پنل."""
+        inbounds = await self.list_inbounds()
+        return inbounds, self._find_in_inbounds(inbounds, email)
 
     async def update_client(
         self,
         inbound_id: int,
         client_uuid: str,
         email: str,
-        total_gb: int,
-        expire_days: int,
-        enable: bool = True,
-        flow: str = "xtls-rprx-vision",
-        limit_ip: int = 0,
+        total_gb: Optional[int] = None,
+        expire_days: Optional[int] = None,
+        enable: Optional[bool] = True,
+        flow: Optional[str] = None,
+        limit_ip: Optional[int] = None,
         extra_inbound_ids: Optional[List[int]] = None,
+        expire_at_ms: Optional[int] = None,
     ) -> bool:
-        client, _ = self._build_client(
-            client_uuid, email, total_gb, expire_days, flow, enable=enable,
-            limit_ip=limit_ip,
-        )
-        inbound_ids = [int(inbound_id)]
-        for extra in (extra_inbound_ids or []):
-            extra = int(extra)
-            if extra not in inbound_ids:
-                inbound_ids.append(extra)
-        # مسیر واقعی این پنل: POST /panel/api/clients/update/{email}
-        # (کلید شناسایی کلاینت برای آپدیت/حذف روی این پنل، email است نه uuid)
-        body = {"client": client, "inboundIds": inbound_ids}
-        data = await self._request(
-            "POST", f"/panel/api/clients/update/{email}", json=body
-        )
-        return bool(data.get("success"))
+        """آپدیت read-modify-write: کلاینت فعلی از پنل خوانده می‌شود و فقط
+        فیلدهای داده‌شده عوض می‌شوند؛ بقیه (subId/password/flow/totalGB/
+        expiryTime و فیلدهای ناشناخته‌ی نسخه‌های جدید پنل) حفظ می‌شوند.
+        بازسازی از نو ممنوع است — قبلاً disable با expire=0/totalGB=0 کلاینت
+        را نامحدود می‌کرد. اگر کلاینت روی پنل نباشد XUIError(not_found=True)."""
+        inbounds, found = await self._read_client(email)
+        if not found:
+            raise XUIError(f"کلاینت {email} روی پنل یافت نشد", not_found=True)
+        attached_ids = []
+        for ib, _c in found:
+            try:
+                attached_ids.append(int(ib.get("id")))
+            except (TypeError, ValueError):
+                pass
+        client = dict(found[0][1])
+        client.setdefault("id", client_uuid)
+        client["email"] = email
+        if not client.get("password"):
+            client["password"] = new_client_password()
+        if not client.get("subId"):
+            client["subId"] = new_sub_id()
+        if total_gb is not None:
+            client["totalGB"] = int(total_gb) * 1024 ** 3 if total_gb else 0
+        if expire_at_ms is not None:
+            client["expiryTime"] = int(expire_at_ms or 0)
+        elif expire_days is not None:
+            client["expiryTime"] = (
+                int((time.time() + expire_days * 86400) * 1000)
+                if expire_days > 0 else 0)
+        if enable is not None:
+            client["enable"] = bool(enable)
+        if limit_ip is not None:
+            client["limitIp"] = int(limit_ip or 0)
+        # flow نامعتبر (مثلاً vision روی ws/trojan) پاک می‌شود، معتبر می‌ماند
+        client["flow"] = self._flow_for(
+            inbounds, attached_ids or [int(inbound_id)],
+            flow if flow is not None else (client.get("flow") or ""))
+        await self._post_client_update(email, client,
+                                       attach_inbound_ids=extra_inbound_ids)
+        return True
 
     async def find_client_anywhere(self, email: str) -> Optional[Dict[str, Any]]:
         """کلاینتی با این email را در همه‌ی inboundهای پنل جست‌وجو می‌کند و اولین
@@ -347,115 +514,63 @@ class XUIClient:
                 })
         return found
 
-    async def fix_client_sub_id_verbose(self, inbound_id: int, email: str) -> Dict[str, Any]:
-        """نسخه‌ی پرحرفِ fix_client_sub_id — برای عیب‌یابی، دقیقاً می‌گوید
-        کلاینت پیدا شد یا نه، subId قبل/بعد چی بود، و خودِ پنل به درخواست
-        اصلاح چی جواب داد (raw msg).
-
-        نکته‌ی مهم: یک کلاینت (یک email) ممکن است هم‌زمان روی چند inbound باشد
-        (مثلاً یکی از طریق بات ساخته شده و بعداً دستی از پنل به inbound دیگری هم
-        اضافه شده). قبلاً این تابع به محض پیدا کردن اولین نمونه متوقف می‌شد و
-        نمونه‌های روی inboundهای دیگر اصلاً بررسی نمی‌شدند — یعنی اگر subId
-        نمونه‌ی inbound دوم خراب بود، هیچ‌وقت اصلاح نمی‌شد و کانفیگ‌های آن
-        inbound برای همیشه از ساب حذف می‌ماند. حالا همه‌ی نمونه‌ها بررسی/اصلاح
-        می‌شوند و نتیجه‌ی هرکدام جداگانه در "matches" برمی‌گردد."""
+    async def _unify_sub_id(self, inbound_id: int, email: str):
+        """همه‌ی نمونه‌های کلاینت روی inboundهای مختلف را روی یک subId واحد
+        می‌نشاند: subId نمونه‌ی اصلی (inbound پیش‌فرض) ملاک است — برای
+        کلاینت‌های قدیمی همان email می‌ماند تا لینک‌های قبلی نشکنند، برای
+        جدیدها همان subId رندوم قوی. فقط اگر همه خالی بودند یکی ساخته می‌شود.
+        دیگر subId را برابر email نمی‌کنیم (قابل حدس بود).
+        خروجی: (sub_id نهایی یا None, matches)"""
         inbounds = await self.list_inbounds()
-        ordered = sorted(
-            inbounds, key=lambda x: 0 if int(x.get("id", -1)) == int(inbound_id) else 1)
-        matches: List[Dict[str, Any]] = []
-        for ib in ordered:
-            raw_settings = ib.get("settings")
-            if isinstance(raw_settings, dict):
-                settings_obj = raw_settings
-            elif isinstance(raw_settings, (str, bytes, bytearray)) and raw_settings:
-                try:
-                    settings_obj = json.loads(raw_settings)
-                except json.JSONDecodeError:
-                    continue
-            else:
+        found = self._find_in_inbounds(inbounds, email)
+        found.sort(key=lambda t: 0 if str(t[0].get("id")) == str(inbound_id) else 1)
+        if not found:
+            return None, []
+        canonical = next((c.get("subId") for _ib, c in found if c.get("subId")), "")
+        if not canonical:
+            canonical = new_sub_id()
+        matches = []
+        for ib, target in found:
+            try:
+                real_id = int(ib.get("id"))
+            except (TypeError, ValueError):
+                real_id = inbound_id
+            old = target.get("subId", "")
+            if old == canonical:
+                matches.append({"inbound_id": real_id, "old_sub_id": old,
+                                "new_sub_id": canonical, "already_ok": True})
                 continue
-            clients = settings_obj.get("clients") or []
-            target = next((c for c in clients if c.get("email") == email), None)
-            if not target:
-                continue
-            real_inbound_id = int(ib.get("id"))
-            old_sub_id = target.get("subId", "")
-            if old_sub_id == email:
-                matches.append({"inbound_id": real_inbound_id,
-                                 "old_sub_id": old_sub_id, "already_ok": True})
-                continue
-            target["subId"] = email
-            body = {"client": target, "inboundIds": [real_inbound_id]}
-            data = await self._request(
-                "POST", f"/panel/api/clients/update/{email}", json=body)
-            matches.append({
-                "inbound_id": real_inbound_id,
-                "old_sub_id": old_sub_id, "already_ok": False,
-                "api_success": bool(data.get("success")),
-                "api_msg": data.get("msg", ""),
-            })
+            target["subId"] = canonical
+            try:
+                await self._post_client_update(email, target)
+                matches.append({"inbound_id": real_id, "old_sub_id": old,
+                                "new_sub_id": canonical, "already_ok": False,
+                                "api_success": True, "api_msg": ""})
+            except XUIError as e:
+                matches.append({"inbound_id": real_id, "old_sub_id": old,
+                                "new_sub_id": canonical, "already_ok": False,
+                                "api_success": False, "api_msg": str(e)})
+        return canonical, matches
+
+    async def fix_client_sub_id_verbose(self, inbound_id: int, email: str) -> Dict[str, Any]:
+        """نسخه‌ی پرحرفِ fix_client_sub_id — برای عیب‌یابی. subId همه‌ی
+        نمونه‌ها را یکدست می‌کند (نگاه کنید به _unify_sub_id) و نتیجه‌ی
+        هرکدام را در "matches" برمی‌گرداند."""
+        canonical, matches = await self._unify_sub_id(inbound_id, email)
         if not matches:
             return {"found": False, "matches": []}
-        # سازگاری با کدهای قدیمی: فیلدهای تخت هم از روی اولین match پر می‌شوند
         first = matches[0]
-        return {"found": True, "matches": matches, **first}
+        return {"found": True, "sub_id": canonical, "matches": matches, **first}
 
     async def fix_client_sub_id(self, inbound_id: int, email: str) -> bool:
-        """فقط subId کلاینت را برابر email می‌کند، بدون دست‌زدن به هیچ فیلد
-        دیگری (انقضا/حجم/فعال‌بودن/flow/...). برای کلاینت‌های قدیمی/دستی‌ای که
-        subId اصلی‌شان (که پنل موقع ساخت به‌صورت رندوم می‌دهد) با email یکی
-        نیست و به همین دلیل لینک ساب ربات (که همیشه base+email می‌سازد) روی
-        آن‌ها کار نمی‌کند. برخلاف update_client، اینجا کل شیء کلاینت را از
-        خودِ پنل می‌خوانیم و فقط همین یک فیلد را عوض می‌کنیم — تا هیچ مقدار
-        دیگری (مثلاً تاریخ انقضا) به‌خاطر بازسازی از نو جابه‌جا نشود.
-
-        کلاینت ممکن است روی inbound دیگری غیر از inbound_id پیش‌فرض پنل باشد
-        (مثلاً وقتی دستی یا با ابزار دیگری روی یک inbound متفاوت ساخته شده)،
-        پس اول همان inbound پیش‌فرض چک می‌شود و اگر پیدا نشد، همه‌ی
-        inboundهای پنل جست‌وجو می‌شوند.
-
-        نکته‌ی مهم: کلاینت ممکن است هم‌زمان روی **چند** inbound باشد (مثلاً
-        یکی از طریق بات ساخته شده و بعداً دستی از پنل به inbound دیگری هم
-        اضافه شده). قبلاً این تابع به محض اصلاح/تأیید اولین نمونه بلافاصله
-        return می‌کرد و نمونه‌های روی inboundهای دیگر اصلاً بررسی نمی‌شدند —
-        یعنی اگر subId نمونه‌ی inbound دوم خراب بود، هیچ‌وقت اصلاح نمی‌شد و
-        کانفیگ‌های آن inbound برای همیشه از ساب (لینک هوشمند) حذف می‌ماند،
-        حتی اگر تغییراتی مثل دامنه/پورت روی همان inbound داده شود. حالا همه‌ی
-        نمونه‌ها چک و در صورت نیاز اصلاح می‌شوند.
-
-        خروجی: True اگر حداقل یک نمونه پیدا شد و (از قبل درست بود یا با
-        موفقیت اصلاح شد)."""
-        inbounds = await self.list_inbounds()
-        ordered = sorted(
-            inbounds, key=lambda x: 0 if int(x.get("id", -1)) == int(inbound_id) else 1)
-        found_any = False
-        all_ok = True
-        for ib in ordered:
-            raw_settings = ib.get("settings")
-            if isinstance(raw_settings, dict):
-                settings_obj = raw_settings
-            elif isinstance(raw_settings, (str, bytes, bytearray)) and raw_settings:
-                try:
-                    settings_obj = json.loads(raw_settings)
-                except json.JSONDecodeError:
-                    continue
-            else:
-                continue
-            clients = settings_obj.get("clients") or []
-            target = next((c for c in clients if c.get("email") == email), None)
-            if not target:
-                continue
-            found_any = True
-            if target.get("subId") == email:
-                continue  # این نمونه از قبل درست بوده، برو سراغ inbound بعدی
-            target["subId"] = email
-            real_inbound_id = int(ib.get("id"))
-            body = {"client": target, "inboundIds": [real_inbound_id]}
-            data = await self._request(
-                "POST", f"/panel/api/clients/update/{email}", json=body)
-            if not data.get("success"):
-                all_ok = False
-        return found_any and all_ok
+        """subId همه‌ی نمونه‌های کلاینت را یکدست می‌کند تا کانفیگ همه‌ی
+        inboundها در یک لینک ساب بیاید، بدون دست‌زدن به فیلد دیگری و بدون
+        برابرکردن subId با email. خروجی: True اگر نمونه‌ای پیدا شد و همه
+        اصلاح/تأیید شدند."""
+        _canonical, matches = await self._unify_sub_id(inbound_id, email)
+        if not matches:
+            return False
+        return all(m.get("already_ok") or m.get("api_success") for m in matches)
 
     async def get_client_traffic(self, email: str) -> Optional[Dict[str, Any]]:
         # طبق مستندات زنده‌ی پنل: GET /panel/api/clients/traffic/{email}
@@ -463,12 +578,13 @@ class XUIClient:
         # ترافیک- برمی‌گرداند، و نه /panel/api/inbounds/getClientTraffics که اصلاً
         # روی این پنل وجود ندارد.)
         data = await self._request(
-            "GET", f"/panel/api/clients/traffic/{email}", allow_404=True
+            "GET", f"/panel/api/clients/traffic/{email}",
+            allow_404=True, allow_failure=True,
         )
         if not data.get("success"):
             return None
         obj = data.get("obj")
-        if not obj:
+        if not isinstance(obj, dict) or not obj:
             return None
         up = int(obj.get("up") or obj.get("uplink") or 0)
         down = int(obj.get("down") or obj.get("downlink") or 0)
@@ -506,6 +622,7 @@ class XUIClient:
             result.append({
                 "uuid": uuid_val,
                 "email": email,
+                "subId": c.get("subId", ""),
                 "total_gb_bytes": int(c.get("totalGB") or 0),
                 "expiry_ms": int(c.get("expiryTime") or 0),
                 "enable": bool(c.get("enable", True)),
@@ -516,24 +633,43 @@ class XUIClient:
 
     async def reset_client_traffic(self, inbound_id: int, email: str) -> bool:
         # مسیر واقعی: POST /panel/api/clients/resetTraffic/{email}
-        data = await self._request(
-            "POST", f"/panel/api/clients/resetTraffic/{email}"
-        )
-        return bool(data.get("success"))
+        # success:false در _request خطا می‌دهد (تمدید نباید الکی موفق شود).
+        await self._request("POST", f"/panel/api/clients/resetTraffic/{email}")
+        return True
 
     async def set_client_enable(
         self, inbound_id: int, client_uuid: str, email: str,
-        total_gb: int, expire_days: int, enable: bool
+        total_gb: Optional[int] = None, expire_days: Optional[int] = None,
+        enable: bool = True
     ) -> bool:
-        return await self.update_client(
-            inbound_id, client_uuid, email, total_gb, expire_days, enable=enable
-        )
+        """فقط enable را عوض می‌کند (read-modify-write روی کلاینت فعلی پنل)؛
+        expiryTime/totalGB/flow/subId/password دست‌نخورده می‌مانند.
+        total_gb/expire_days برای سازگاری با صدا زدن‌های قدیمی نگه داشته
+        شده‌اند و عمداً نادیده گرفته می‌شوند — قبلاً همین‌ها موقع disable
+        با ۰ بازسازی و کلاینت را نامحدود می‌کردند."""
+        _inbounds, found = await self._read_client(email)
+        if not found:
+            raise XUIError(f"کلاینت {email} روی پنل یافت نشد", not_found=True)
+        client = dict(found[0][1])
+        client.setdefault("id", client_uuid)
+        client["email"] = email
+        client["enable"] = bool(enable)
+        await self._post_client_update(email, client)
+        return True
 
     async def delete_client(self, inbound_id: int, email: str) -> bool:
         """حذف کلاینت با email. مسیر واقعی این پنل: POST /panel/api/clients/del/{email}
-        (این پنل کلاینت‌ها را با email شناسایی می‌کند، نه uuid)."""
-        data = await self._request("POST", f"/panel/api/clients/del/{email}")
-        return bool(data.get("success"))
+        (این پنل کلاینت‌ها را با email شناسایی می‌کند، نه uuid).
+        نبودن کلاینت روی پنل = حذف‌شده حساب می‌شود؛ بقیه‌ی خطاها raise می‌شوند
+        تا دیتابیس الکی deleted نشود."""
+        try:
+            await self._request("POST", f"/panel/api/clients/del/{email}",
+                                allow_404=True)
+        except XUIError as e:
+            if e.not_found:
+                return True
+            raise
+        return True
 
     # ---------- لینک Subscription ----------
     async def _get_sub_base(self) -> str:
@@ -558,30 +694,48 @@ class XUIClient:
             self._sub_base = ""
         return self._sub_base
 
-    async def build_sub_link(self, inbound_id: int, client_uuid: str, email: str) -> str:
-        """لینک Subscription کاربر (همه‌ی کانفیگ‌ها را یکجا می‌دهد). subId=email است."""
+    async def build_sub_link(self, inbound_id: int, client_uuid: str, email: str,
+                             sub_id: Optional[str] = None) -> str:
+        """لینک Subscription کاربر (همه‌ی کانفیگ‌ها را یکجا می‌دهد).
+        subId دیگر برابر email نیست: اگر sub_id داده نشود، subId واقعی از
+        روی پنل خوانده می‌شود (کلاینت‌های قدیمی: همان email) و فقط در نبودش
+        به email برمی‌گردد."""
         base = await self._get_sub_base()
         if not base:
             return ""
-        return f"{base}{email}"
+        if not sub_id:
+            try:
+                found = await self.find_client_anywhere(email)
+                sub_id = (found or {}).get("subId") or None
+            except Exception:
+                sub_id = None
+        return f"{base}{sub_id or email}"
 
 
 def make_client_from_panel(panel) -> XUIClient:
-    """ساخت کلاینت از روی رکورد دیتابیس Panel"""
+    """ساخت کلاینت از روی رکورد دیتابیس Panel.
+    verify_ssl پیش‌فرض True است؛ خاموش‌کردنش فقط صریح: فیلد همان پنل یا
+    PANEL_VERIFY_SSL=0 در محیط (برای پنل self-signed)."""
+    env_verify = os.getenv("PANEL_VERIFY_SSL")
+    if env_verify is not None and env_verify.strip() != "":
+        verify_ssl = env_verify.strip().lower() in ("1", "true", "yes", "on")
+    else:
+        panel_verify = getattr(panel, "verify_ssl", None)
+        verify_ssl = True if panel_verify is None else bool(panel_verify)
     return XUIClient(
         panel.base_url,
         panel.username or "",
         panel.password or "",
         panel.sni or "",
         getattr(panel, "token", "") or "",
-        bool(getattr(panel, "verify_ssl", False)),
+        verify_ssl,
     )
 
 
 # ══════════════════════════════════════════════════════════════════════
 # کانفیگ تکی کلاینت (vless/vmess/trojan/ss) + جایگزینی آی‌پی تمیز پشت کلادفلر
 # ══════════════════════════════════════════════════════════════════════
-async def fetch_sub_raw_debug(sub_link: str, verify_ssl: bool = False) -> Dict[str, Any]:
+async def fetch_sub_raw_debug(sub_link: str, verify_ssl: bool = True) -> Dict[str, Any]:
     """مثل fetch_sub_raw_configs، ولی به‌جای بلعیدن خطا/جزئیات، وضعیت خام
     HTTP را برمی‌گرداند — برای عیب‌یابی دستی وقتی معلوم نیست چرا لینک ساب
     خالی برمی‌گردد (404؟ صفحه‌ی خطا؟ خالی؟ اتصال رد شد؟)."""
@@ -592,7 +746,7 @@ async def fetch_sub_raw_debug(sub_link: str, verify_ssl: bool = False) -> Dict[s
         timeout = aiohttp.ClientTimeout(total=15)
         async with aiohttp.ClientSession(timeout=timeout, connector=connector) as sess:
             async with sess.get(sub_link, headers={"User-Agent": UA}) as resp:
-                raw = await resp.text()
+                raw = await _read_capped(resp, MAX_SUB_RESPONSE_BYTES)
                 return {
                     "ok": True, "status": resp.status,
                     "content_type": resp.headers.get("Content-Type", ""),
@@ -603,7 +757,7 @@ async def fetch_sub_raw_debug(sub_link: str, verify_ssl: bool = False) -> Dict[s
         return {"ok": False, "error": str(e)}
 
 
-async def fetch_sub_raw_configs(sub_link: str, verify_ssl: bool = False) -> List[str]:
+async def fetch_sub_raw_configs(sub_link: str, verify_ssl: bool = True) -> List[str]:
     """محتوای لینک Subscription را می‌گیرد و لیست کانفیگ‌های خام (هر خط یک لینک) را برمی‌گرداند.
 
     خروجی معمول این لینک، یک متن base64 شده است که پس از دیکد، خط‌به‌خط
@@ -616,7 +770,7 @@ async def fetch_sub_raw_configs(sub_link: str, verify_ssl: bool = False) -> List
         timeout = aiohttp.ClientTimeout(total=15)
         async with aiohttp.ClientSession(timeout=timeout, connector=connector) as sess:
             async with sess.get(sub_link, headers={"User-Agent": UA}) as resp:
-                raw = (await resp.text()).strip()
+                raw = (await _read_capped(resp, MAX_SUB_RESPONSE_BYTES)).strip()
     except Exception:
         return []
     if not raw:
@@ -854,7 +1008,7 @@ async def build_client_configs(panel, sub_link: str, clean_count: Optional[int] 
     کند نکند؛ تنظیم سراسری فعال/غیرفعال‌بودن این قابلیت هم از پنل ادمین
     (کلید clean_ip_healthcheck) قابل کنترل است."""
     configs = await fetch_sub_raw_configs(
-        sub_link, verify_ssl=bool(getattr(panel, "verify_ssl", False))
+        sub_link, verify_ssl=bool(getattr(panel, "verify_ssl", True))
     )
     if not configs:
         return []
