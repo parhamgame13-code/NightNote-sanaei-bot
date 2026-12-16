@@ -1,0 +1,154 @@
+# ══════════════════════════════════════════════════════════════════════
+# 🔷  این ربات توسط کانال تلگرام @NightNote_official ساخته و توسعه یافته است.
+#     هرگونه کپی‌برداری، بازفروش یا بازنشر این کد بدون اجازه‌ی صریح صاحب
+#     کانال، نقض مالکیت این پروژه است و تخلف محسوب می‌شود.
+#     © NightNote — Created by @NightNote_official — Unauthorized copying/
+#     redistribution of this code is strictly prohibited.
+# ══════════════════════════════════════════════════════════════════════
+"""ایموجی‌های پریمیوم — یک سیستم یکپارچه و خودکار برای کل ربات.
+
+طراحی: به‌جای این‌که هر جای کد مجبور باشد صریحاً بگوید «اینجا از فلان
+ایموجی پریمیوم استفاده کن»، این ماژول یک نگاشتِ «کاراکتر ایموجی معمولی
+← custom_emoji_id پریمیوم» نگه می‌دارد (مثلاً "✅" → "536832...").
+هر جا همان کاراکتر ✅ در هر متن یا دکمه‌ای (چه هاردکد در کد، چه از پنل
+«ویرایش متن‌ها» ویرایش‌شده باشد) ظاهر شود، به‌صورت خودکار به نسخه‌ی
+پریمیومش تبدیل می‌شود — بدون نیاز به تغییر دستیِ هیچ کدام از ~۱۰۰ متن
+ربات یکی‌یکی.
+
+دو نقطه‌ی اتصال مرکزی این نگاشت را واقعاً اعمال می‌کنند:
+  • app.utils.i18n.t()      → روی متن پیام‌ها (خروجی HTML، با تگ <tg-emoji>)
+  • app.keyboards.styled.ikb/kbtn → روی متن دکمه‌ها (کاراکتر از متن حذف و
+    به‌جایش icon_custom_emoji_id ست می‌شود)
+یعنی همین که یک ایموجی را از پنل ادمین ثبت کنی، همه‌جای ربات (پیام‌ها،
+دکمه‌ها، متن‌های ادمین، متن‌های کاربر) خودکار پوشش داده می‌شود.
+
+سوییچ سراسری (is_premium_active) کنترل می‌کند که این تبدیل اصلاً انجام
+شود یا نه — پیش‌فرض خاموش. وقتی خاموش است (یا وقتی پریمیوم مالک ربات
+تمام شود و ادمین از پنل خاموشش کند)، همه‌جا دقیقاً همان کاراکتر یونیکدِ
+اصلی (fallback) بدون هیچ تگی نمایش داده می‌شود — نه حذف می‌شود و نه با
+نسخه‌ی پریمیوم قاطی نشان داده می‌شود.
+
+نحوه‌ی افزودن ایموجی جدید: از پنل ادمین → تنظیمات → مدیریت ایموجی‌های
+پریمیوم → افزودن ایموجی جدید، و همان ایموجی پریمیوم را مستقیماً در چت به
+ربات بفرست؛ ربات خودش هم کاراکتر اصلی و هم custom_emoji_id را از پیام
+استخراج و ذخیره می‌کند.
+"""
+from __future__ import annotations
+
+import json
+import re
+
+from app.database.db import get_setting, set_setting
+
+_ACTIVE_KEY = "premium_emoji_active"
+_MAP_KEY = "premium_emoji_map"  # JSON: {"emoji_char": "custom_emoji_id", ...}
+
+# برای بازکردن تگ‌های <tg-emoji> که ممکن است قبلاً توسط t() روی یک متن اعمال
+# شده باشند، قبل از این‌که همان متن به‌عنوان برچسب دکمه استفاده شود (دکمه‌ها
+# اصلاً HTML را رندر نمی‌کنند) — این جلوی «قاطی‌شدن» را می‌گیرد.
+_TG_EMOJI_TAG_RE = re.compile(r'<tg-emoji emoji-id="\d+">(.*?)</tg-emoji>')
+
+# چند ایموجیِ رایج که مستقیماً در کد (نه از پنل ویرایش متن) استفاده شده‌اند —
+# صرفاً برای سازگاری با pemoji("key") در چند نقطه‌ی قدیمی (services.py/scheduler.py).
+_LEGACY_FALLBACK: dict[str, str] = {
+    "package": "📦", "trial": "🎁", "expiring": "⏰", "disabled": "🟠",
+    "renew": "♻️", "warning": "⚠️", "success": "✅", "error": "❌", "money": "💰",
+}
+
+
+def is_premium_active() -> bool:
+    """آیا سوییچ سراسری ایموجی پریمیوم از پنل ادمین روشن است؟ (پیش‌فرض: خاموش)."""
+    return get_setting(_ACTIVE_KEY, "0") == "1"
+
+
+def set_premium_active(active: bool) -> None:
+    """روشن/خاموش‌کردن سراسری ایموجی پریمیوم — بدون نیاز به ریستارت ربات."""
+    set_setting(_ACTIVE_KEY, "1" if active else "0")
+
+
+def _load_map() -> dict[str, str]:
+    raw = get_setting(_MAP_KEY, "")
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_map(m: dict[str, str]) -> None:
+    set_setting(_MAP_KEY, json.dumps(m, ensure_ascii=False))
+
+
+def get_registered_emojis() -> dict[str, str]:
+    """نگاشت فعلی {کاراکتر: custom_emoji_id} — برای نمایش در پنل ادمین."""
+    return _load_map()
+
+
+def register_emoji(char: str, emoji_id: str) -> None:
+    """ثبت/به‌روزرسانی یک ایموجی — از پنل ادمین صدا زده می‌شود."""
+    m = _load_map()
+    m[char] = emoji_id
+    _save_map(m)
+
+
+def unregister_emoji(char: str) -> None:
+    m = _load_map()
+    m.pop(char, None)
+    _save_map(m)
+
+
+def render_message_emoji(text: str) -> str:
+    """جایگزینی خودکار هر ایموجیِ ثبت‌شده‌ی داخل متن با تگ <tg-emoji> پریمیومش.
+
+    اگر سوییچ خاموش باشد یا چیزی ثبت نشده باشد، متن بدون تغییر برمی‌گردد
+    (همان ایموجی یونیکدِ اصلی، بدون تگ). داخل app.utils.i18n.t() صدا زده
+    می‌شود تا خودکار روی همه‌ی متن‌های قابل‌ویرایش ربات اعمال شود.
+    """
+    if not text or not is_premium_active():
+        return text
+    m = _load_map()
+    if not m:
+        return text
+    for ch, emoji_id in m.items():
+        if ch and emoji_id and ch in text:
+            text = text.replace(ch, f'<tg-emoji emoji-id="{emoji_id}">{ch}</tg-emoji>')
+    return text
+
+
+def render_button_emoji(text: str) -> tuple[str, str | None]:
+    """برای متن یک دکمه: اگر یکی از ایموجی‌های ثبت‌شده داخلش باشد و سوییچ روشن
+    باشد، آن کاراکتر از متن حذف می‌شود و آی‌دی‌اش برگردانده می‌شود (تا با
+    icon_custom_emoji_id روی خودِ دکمه ست شود — جلوی نمایش هم‌زمان کاراکتر و
+    آیکن گرفته می‌شود). اگر سوییچ خاموش باشد یا ایموجی‌ای پیدا نشود، متن
+    بدون تغییر و None برمی‌گردد.
+
+    اگر متن از قبل حاوی تگ <tg-emoji> باشد (مثلاً چون از t() آمده)، اول به
+    کاراکتر ساده‌اش برگردانده می‌شود — دکمه‌ها هرگز HTML رندر نمی‌کنند.
+    """
+    text = _TG_EMOJI_TAG_RE.sub(r"\1", text)
+    if not text or not is_premium_active():
+        return text, None
+    m = _load_map()
+    if not m:
+        return text, None
+    for ch, emoji_id in m.items():
+        if ch and emoji_id and ch in text:
+            cleaned = text.replace(ch, "", 1)
+            cleaned = re.sub(r"^\s+", "", cleaned)
+            return cleaned, emoji_id
+    return text, None
+
+
+def pemoji(key: str) -> str:
+    """میان‌بر سازگاری با نسخه‌ی قبلی: برای چند پیام هاردکدشده در
+    services.py/scheduler.py که با نام معنایی (مثل "success") به این ایموجی
+    اشاره می‌کنند، نه با خودِ کاراکتر. در پشت صحنه از همان نگاشت واحد بالا
+    استفاده می‌کند، پس اگر همان کاراکتر (مثلاً ✅) از پنل ادمین ثبت شود،
+    اینجا هم خودکار پریمیوم می‌شود.
+    """
+    char = _LEGACY_FALLBACK.get(key, "")
+    if not char:
+        return ""
+    return render_message_emoji(char)

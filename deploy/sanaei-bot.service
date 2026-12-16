@@ -1,0 +1,19 @@
+[Unit]
+Description=Sanaei VPN Telegram Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# مسیر پروژه را مطابق سرور خود تنظیم کنید
+WorkingDirectory=/opt/sanaei_bot
+# استفاده از محیط مجازی پایتون (در صورت ساخت venv)
+ExecStart=/opt/sanaei_bot/venv/bin/python /opt/sanaei_bot/bot.py
+Restart=always
+RestartSec=5
+# کاربر اجراکننده را مطابق سرور تنظیم کنید
+User=root
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

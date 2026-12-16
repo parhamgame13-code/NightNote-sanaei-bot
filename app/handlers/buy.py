@@ -1,0 +1,686 @@
+# ══════════════════════════════════════════════════════════════════════
+# 🔷  این ربات توسط کانال تلگرام @NightNote_official ساخته و توسعه یافته است.
+#     هرگونه کپی‌برداری، بازفروش یا بازنشر این کد بدون اجازه‌ی صریح صاحب
+#     کانال، نقض مالکیت این پروژه است و تخلف محسوب می‌شود.
+#     © NightNote — Created by @NightNote_official — Unauthorized copying/
+#     redistribution of this code is strictly prohibited.
+# ══════════════════════════════════════════════════════════════════════
+"""خرید سرویس: دو حالت — پلن ثابت یا حجمی آزاد"""
+from __future__ import annotations
+
+from aiogram import F, Router
+from aiogram.fsm.context import FSMContext
+from aiogram.types import (CallbackQuery, InlineKeyboardButton,
+                           InlineKeyboardMarkup, Message)
+
+from app.keyboards.styled import DANGER, PRIMARY, SUCCESS, ikb
+
+from app.database.db import get_session
+from app.database.models import DiscountCode, Panel, Plan, User
+from app.handlers.states import BuyStates
+from app.keyboards.menus import (back_to_menu_kb, categories_kb, confirm_buy_kb,
+                                  custom_name_kb, delivery_kb, plans_kb,
+                                  vol_confirm_kb, vol_locations_kb)
+from app.services import discount, provisioning, referral, repo, wallet
+from app.utils.helpers import config_delivery_text, format_toman, log_action
+from app.utils.i18n import t
+
+router = Router()
+
+
+def _discount_kb(lang: str) -> InlineKeyboardMarkup:
+    skip = "رد کردن (بدون کد)" if lang == "fa" else "Skip (no code)"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [ikb(skip, style=PRIMARY, callback_data="disc:skip")],
+        [ikb(t("cancel", lang), style=DANGER, callback_data="state:cancel")],
+    ])
+
+
+async def _advance(message: Message, state: FSMContext, text: str,
+                    *, delete_user_msg: bool = True, **kwargs) -> Message:
+    """مرحله‌ی بعدیِ یک فلوی متنی را نشان می‌دهد: پیامِ مرحله‌ی قبلیِ ربات (اگر آی‌دی‌اش
+    قبلاً ذخیره شده) و پیامِ تایپ‌شده‌ی کاربر حذف می‌شوند، سپس پیام تازه فرستاده و آی‌دی‌اش
+    برای مرحله‌ی بعد ذخیره می‌شود — تا همیشه فقط یک پیام «زنده» با دکمه شیشه‌ای در چت بماند
+    و پیام‌های قبلی روی هم انباشته نشوند."""
+    data = await state.get_data()
+    old_id = data.get("ui_msg_id")
+    if old_id:
+        try:
+            await message.bot.delete_message(message.chat.id, old_id)
+        except Exception:
+            pass
+    if delete_user_msg:
+        try:
+            await message.delete()
+        except Exception:
+            pass
+    sent = await message.answer(text, **kwargs)
+    await state.update_data(ui_msg_id=sent.message_id)
+    return sent
+
+
+async def _ask_custom_name(target, state: FSMContext, tg_id: int, edit: bool = False):
+    lang = repo.get_lang(tg_id)
+    await state.set_state(BuyStates.custom_name)
+    txt = t("ask_custom_name", lang)
+    if edit:
+        await target.edit_text(txt, reply_markup=custom_name_kb(lang))
+        await state.update_data(ui_msg_id=target.message_id)
+    else:
+        await _advance(target, state, txt, reply_markup=custom_name_kb(lang))
+
+
+def _gb_text(plan, lang):
+    return t("unlimited", lang) if plan.gb == 0 else t("gb_unit", lang, n=plan.gb)
+
+
+def _days_text(plan, lang):
+    return t("unlimited", lang) if plan.days == 0 else t("days_unit", lang, n=plan.days)
+
+
+# ==================== نقطه‌ی ورود خرید ====================
+
+@router.callback_query(F.data == "menu:buy")
+async def buy_entry_cb(call: CallbackQuery, state: FSMContext):
+    await _do_buy_entry(call, state, is_callback=True)
+
+
+async def buy_entry(message: Message, state: FSMContext):
+    await _do_buy_entry(message, state, is_callback=False)
+
+
+async def _do_buy_entry(update, state: FSMContext, is_callback: bool = False):
+    lang = repo.get_lang(update.from_user.id)
+    from app.services.settings_store import sale_mode
+    mode = sale_mode()
+
+    async def _reply(text, **kwargs):
+        if is_callback:
+            try:
+                await update.message.edit_text(text, **kwargs)
+            except Exception:
+                await update.message.answer(text, **kwargs)
+            await update.answer()
+        else:
+            await update.answer(text, **kwargs)
+
+    if mode == "both":
+        # کاربر انتخاب می‌کند: پلن ثابت یا گیگ آزاد
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [ikb("📦 پلن ثابت", style=SUCCESS, callback_data="buy:mode:plan"),
+             ikb("⚖️ گیگ آزاد", style=PRIMARY, callback_data="buy:mode:volume")],
+        ])
+        title = "🛒 روش خرید را انتخاب کنید:" if lang == "fa" else "🛒 Choose purchase method:"
+        await _reply(title, reply_markup=kb)
+        return
+
+    if mode == "volume":
+        await _show_vol_panels(update, lang, is_callback)
+    else:
+        await _show_plan_cats(update, lang, is_callback)
+
+
+async def _show_plan_cats(update, lang: str, is_callback: bool):
+    async def _reply(text, **kwargs):
+        if is_callback:
+            try:
+                await update.message.edit_text(text, **kwargs)
+            except Exception:
+                await update.message.answer(text, **kwargs)
+            await update.answer()
+        else:
+            await update.answer(text, **kwargs)
+
+    with get_session() as s:
+        cats = [c[0] for c in s.query(Plan.category)
+                .filter(Plan.is_active.is_(True)).distinct().all()]
+    if not cats:
+        await _reply("فعلاً پلنی موجود نیست." if lang == "fa" else "No plans yet.")
+        return
+    await _reply(t("choose_category", lang), reply_markup=categories_kb(cats, lang))
+
+
+async def _show_vol_panels(update, lang: str, is_callback: bool):
+    async def _reply(text, **kwargs):
+        if is_callback:
+            try:
+                await update.message.edit_text(text, **kwargs)
+            except Exception:
+                await update.message.answer(text, **kwargs)
+            await update.answer()
+        else:
+            await update.answer(text, **kwargs)
+
+    with get_session() as s:
+        panels = s.query(Panel).filter(Panel.is_active.is_(True)).all()
+        panel_data = [
+            (p.id, p.name,
+             float(getattr(p, "price_per_gb", 0) or 0),
+             int(getattr(p, "min_gb", 1) or 1))
+            for p in panels
+        ]
+    if not panel_data:
+        no_srv = "فعلاً سروری موجود نیست." if lang == "fa" else "No servers available."
+        await _reply(no_srv)
+        return
+    await _reply(t("vol_choose_location", lang),
+                 reply_markup=vol_locations_kb(panel_data, lang))
+
+
+# ==================== انتخاب روش در حالت «هر دو» ====================
+
+@router.callback_query(F.data == "buy:mode:plan")
+async def buy_mode_plan(call: CallbackQuery, state: FSMContext):
+    lang = repo.get_lang(call.from_user.id)
+    await _show_plan_cats(call, lang, is_callback=True)
+
+
+@router.callback_query(F.data == "buy:mode:volume")
+async def buy_mode_volume(call: CallbackQuery, state: FSMContext):
+    lang = repo.get_lang(call.from_user.id)
+    await _show_vol_panels(call, lang, is_callback=True)
+
+
+# ==================== جریان پلن ثابت ====================
+
+@router.callback_query(F.data.startswith("cat:"))
+async def show_plans(call: CallbackQuery):
+    lang = repo.get_lang(call.from_user.id)
+    cat = call.data.split(":", 1)[1]
+    with get_session() as s:
+        plans = s.query(Plan).filter_by(category=cat, is_active=True).all()
+        s.expunge_all()
+    await call.message.edit_text(t("choose_plan", lang), reply_markup=plans_kb(plans, lang))
+
+
+@router.callback_query(F.data.startswith("plan:"))
+async def show_plan_detail(call: CallbackQuery):
+    lang = repo.get_lang(call.from_user.id)
+    raw = call.data.split(":", 1)[1]
+    if not raw.isdigit():
+        return
+    plan_id = int(raw)
+    with get_session() as s:
+        plan = s.query(Plan).filter_by(id=plan_id).first()
+        if not plan:
+            await call.answer("یافت نشد", show_alert=True)
+            return
+        text = t("plan_card", lang, title=plan.title, desc=plan.description or "",
+                 gb=_gb_text(plan, lang), days=_days_text(plan, lang),
+                 price=format_toman(plan.price))
+    await call.message.edit_text(text, reply_markup=confirm_buy_kb(plan_id, lang))
+
+
+@router.callback_query(F.data == "buy:back")
+async def buy_back(call: CallbackQuery):
+    lang = repo.get_lang(call.from_user.id)
+    with get_session() as s:
+        cats = [c[0] for c in s.query(Plan.category)
+                .filter(Plan.is_active.is_(True)).distinct().all()]
+    await call.message.edit_text(t("choose_category", lang), reply_markup=categories_kb(cats, lang))
+
+
+@router.callback_query(F.data.startswith("buyconfirm:"))
+async def buy_confirm(call: CallbackQuery, state: FSMContext):
+    lang = repo.get_lang(call.from_user.id)
+    plan_id = int(call.data.split(":")[1])
+
+    with get_session() as s:
+        plan = s.query(Plan).filter_by(id=plan_id).first()
+        if not plan:
+            await call.answer("یافت نشد", show_alert=True)
+            return
+
+    await state.update_data(plan_id=plan_id, discount=None, ui_msg_id=call.message.message_id)
+    await state.set_state(BuyStates.discount)
+    await call.message.edit_text(t("discount_prompt", lang), reply_markup=_discount_kb(lang))
+    await call.answer()
+
+
+@router.callback_query(F.data == "disc:skip", BuyStates.discount)
+async def discount_skip(call: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    if not data.get("plan_id"):
+        await call.answer("منقضی شده، دوباره تلاش کنید", show_alert=True)
+        await state.clear()
+        return
+    await call.answer()
+    await _ask_custom_name(call.message, state, call.from_user.id, edit=True)
+
+
+@router.message(BuyStates.discount)
+async def discount_received(message: Message, state: FSMContext):
+    lang = repo.get_lang(message.from_user.id)
+    code = (message.text or "").strip()
+    if code in ("/skip", "-"):
+        await _ask_custom_name(message, state, message.from_user.id)
+        return
+    d = discount.validate(code)
+    if not d:
+        await _advance(message, state, t("discount_invalid", lang),
+                       reply_markup=_discount_kb(lang))
+        return
+    await state.update_data(discount=d)
+    applied = t("discount_applied", lang, percent=d["percent"])
+    name_prompt = t("ask_custom_name", lang)
+    await state.set_state(BuyStates.custom_name)
+    await _advance(message, state, f"{applied}\n\n{name_prompt}",
+                   reply_markup=custom_name_kb(lang))
+
+
+async def _grant_milestone_rewards(bot, buyer_tg_id: int, amount: float) -> None:
+    try:
+        rewards = await referral.evaluate_milestone_after_purchase(bot, buyer_tg_id, amount)
+        if not rewards:
+            return
+        referrer_tg = repo.get_referrer_id(buyer_tg_id)
+        if not referrer_tg:
+            return
+        lang_ref = repo.get_lang(referrer_tg)
+        size = referral.milestone_size()
+        days = referral.milestone_days()
+        for result in rewards:
+            try:
+                await bot.send_message(
+                    referrer_tg,
+                    t("ref_milestone_service_granted", lang_ref, n=size, days=days,
+                      link=result.get("pretty_sub_link") or result.get("config", "")),
+                    parse_mode="HTML",
+                )
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+async def _finalize_purchase(bot, tg_id: int, plan_id: int, lang: str,
+                              custom_name: str, edit_message: Message,
+                              discount_info: dict | None = None) -> None:
+    with get_session() as s:
+        plan = s.query(Plan).filter_by(id=plan_id).first()
+        if not plan:
+            await edit_message.edit_text("یافت نشد")
+            return
+        price = plan.price
+        title = plan.title
+        plan_gb = plan.gb
+
+    # رزرو کد تخفیف
+    consumed_code_id = None
+    if discount_info:
+        if discount.try_consume(discount_info["id"]):
+            consumed_code_id = discount_info["id"]
+        else:
+            await edit_message.answer(
+                "⚠️ کد تخفیف دیگر قابل استفاده نیست؛ خرید با قیمت کامل ادامه می‌یابد."
+            )
+            discount_info = None
+
+    percent = int(discount_info["percent"]) if discount_info else 0
+    final_price = discount.apply_price(price, percent) if percent else int(price)
+
+    # ===== کسر گیگ رایگان (بخش D) =====
+    # تا حدی که موجودی free_gb کاربر پوشش می‌دهد، از قیمت کم می‌شود
+    free_used_gb: int = 0
+    free_discount_amount: float = 0.0
+    if plan_gb and plan_gb > 0:
+        with get_session() as s:
+            u = s.query(User).filter_by(tg_id=tg_id).first()
+            avail_free = float(u.free_gb or 0) if u else 0.0
+
+        if avail_free > 0 and final_price > 0:
+            price_per_gb_unit = final_price / plan_gb
+            usable_gb = min(avail_free, plan_gb)
+            free_discount_amount = min(usable_gb * price_per_gb_unit, final_price)
+            free_used_gb = int(usable_gb)
+            final_price = max(0, final_price - free_discount_amount)
+            with get_session() as s:
+                u = s.query(User).filter_by(tg_id=tg_id).first()
+                if u and u.free_gb >= free_used_gb:
+                    u.free_gb -= free_used_gb
+
+    desc = f"خرید پلن {title}" + (f" (تخفیف {percent}%)" if percent else "")
+    if free_used_gb:
+        desc += f" (گیگ رایگان: {free_used_gb})"
+
+    def _restore_free(n: int):
+        if not n:
+            return
+        with get_session() as s:
+            u = s.query(User).filter_by(tg_id=tg_id).first()
+            if u:
+                u.free_gb = (u.free_gb or 0) + n
+
+    balance = wallet.get_balance(tg_id)
+    if balance < final_price:
+        if consumed_code_id:
+            discount.release(consumed_code_id)
+        _restore_free(free_used_gb)
+        await edit_message.edit_text(t("insufficient_balance", lang,
+                                        balance=format_toman(balance),
+                                        price=format_toman(final_price)),
+                                     reply_markup=back_to_menu_kb(lang))
+        return
+
+    if final_price > 0 and not wallet.deduct(tg_id, final_price, description=desc):
+        if consumed_code_id:
+            discount.release(consumed_code_id)
+        _restore_free(free_used_gb)
+        await edit_message.edit_text(t("insufficient_balance", lang,
+                                        balance=format_toman(balance),
+                                        price=format_toman(final_price)),
+                                     reply_markup=back_to_menu_kb(lang))
+        return
+
+    await edit_message.edit_text("⏳ در حال ساخت سرویس..." if lang == "fa" else "⏳ Creating service...")
+    try:
+        res = await provisioning.create_service(tg_id, plan_id, custom_name=custom_name)
+    except Exception as e:
+        wallet.add_balance(tg_id, final_price, kind="refund",
+                           description=f"بازگشت وجه خرید ناموفق: {e}")
+        if consumed_code_id:
+            discount.release(consumed_code_id)
+        _restore_free(free_used_gb)
+        await edit_message.edit_text(
+            f"❌ خطا در ساخت سرویس و بازگشت وجه:\n{e}", parse_mode=None
+        )
+        return
+
+    log_action(tg_id, "purchase",
+               f"plan={plan_id} service={res['service_id']} paid={final_price} "
+               f"discount={percent} free_gb={free_used_gb}")
+
+    config_block = config_delivery_text(res["config"], res.get("pretty_sub_link", ""), lang)
+    msg = t("buy_success", lang, config=config_block)
+    if free_used_gb:
+        msg += "\n\n" + t("buy_breakdown_free", lang,
+                           free_gb=free_used_gb, discount=format_toman(free_discount_amount))
+    if res.get("post_text"):
+        msg += f"\n\n{res['post_text']}"
+    await edit_message.edit_text(msg, parse_mode="HTML",
+                                 reply_markup=delivery_kb(res["service_id"], lang))
+
+    await _grant_milestone_rewards(bot, tg_id, final_price)
+
+
+@router.callback_query(F.data == "name:skip", BuyStates.custom_name)
+async def name_skip(call: CallbackQuery, state: FSMContext):
+    lang = repo.get_lang(call.from_user.id)
+    data = await state.get_data()
+    plan_id = data.get("plan_id")
+    disc = data.get("discount")
+    await state.clear()
+    if not plan_id:
+        await call.answer("منقضی شده، دوباره تلاش کنید", show_alert=True)
+        return
+    await call.answer()
+    await _finalize_purchase(call.bot, call.from_user.id, plan_id, lang, "", call.message,
+                             discount_info=disc)
+
+
+@router.message(BuyStates.custom_name)
+async def name_received(message: Message, state: FSMContext):
+    lang = repo.get_lang(message.from_user.id)
+    data = await state.get_data()
+    plan_id = data.get("plan_id")
+    disc = data.get("discount")
+    if not plan_id:
+        await state.clear()
+        await message.answer("منقضی شده، دوباره تلاش کنید.")
+        return
+
+    raw_name = (message.text or "").strip()
+    clean_name = provisioning.sanitize_custom_name(raw_name)
+    if not clean_name:
+        await _advance(message, state, t("custom_name_invalid", lang),
+                       reply_markup=custom_name_kb(lang))
+        return
+
+    sent = await _advance(message, state, "⏳" if lang == "fa" else "⏳")
+    await state.clear()
+    await _finalize_purchase(message.bot, message.from_user.id, plan_id, lang, clean_name, sent,
+                             discount_info=disc)
+
+
+# ==================== جریان فروش حجمی (بخش C) ====================
+
+@router.callback_query(F.data.startswith("vol:panel:"))
+async def vol_panel_chosen(call: CallbackQuery, state: FSMContext):
+    lang = repo.get_lang(call.from_user.id)
+    panel_id = int(call.data.split(":")[2])
+    with get_session() as s:
+        panel = s.query(Panel).filter_by(id=panel_id, is_active=True).first()
+        if not panel:
+            await call.answer("این سرور دیگر موجود نیست", show_alert=True)
+            return
+        price_per_gb = float(getattr(panel, "price_per_gb", 0) or 0)
+        min_gb = int(getattr(panel, "min_gb", 1) or 1)
+        panel_name = panel.name
+
+    await state.update_data(vol_panel_id=panel_id, vol_price_per_gb=price_per_gb,
+                             vol_min_gb=min_gb, vol_panel_name=panel_name,
+                             ui_msg_id=call.message.message_id)
+    await state.set_state(BuyStates.volume_gb)
+
+    msg = t("vol_ask_gb", lang, min_gb=min_gb,
+            price=format_toman(price_per_gb))
+    cancel_kb = InlineKeyboardMarkup(inline_keyboard=[
+        [ikb(t("cancel", lang), style=DANGER, callback_data="state:cancel")]
+    ])
+    await call.message.edit_text(msg, reply_markup=cancel_kb)
+    await call.answer()
+
+
+@router.message(BuyStates.volume_gb)
+async def vol_gb_received(message: Message, state: FSMContext):
+    lang = repo.get_lang(message.from_user.id)
+    data = await state.get_data()
+    panel_id = data.get("vol_panel_id")
+    price_per_gb = float(data.get("vol_price_per_gb", 0))
+    min_gb = int(data.get("vol_min_gb", 1))
+    panel_name = data.get("vol_panel_name", "")
+
+    cancel_kb = InlineKeyboardMarkup(inline_keyboard=[
+        [ikb(t("cancel", lang), style=DANGER, callback_data="state:cancel")]
+    ])
+    text = (message.text or "").strip()
+    if not text.isdigit():
+        await _advance(message, state, "⚠️ لطفاً فقط یک عدد صحیح ارسال کنید:",
+                       reply_markup=cancel_kb)
+        return
+
+    total_gb = int(text)
+    if total_gb < min_gb:
+        await _advance(message, state, t("vol_min_error", lang, min_gb=min_gb),
+                       reply_markup=cancel_kb)
+        return
+
+    total_price = total_gb * price_per_gb
+    await state.update_data(vol_gb=total_gb, vol_total_price=total_price)
+
+    # محاسبه گیگ رایگان قابل استفاده (بخش D — فروش حجمی)
+    free_gb_balance = wallet.get_free_gb(message.from_user.id)
+    used_free = min(free_gb_balance, float(total_gb))
+    free_discount = used_free * price_per_gb
+    final_price = max(0.0, total_price - free_discount)
+
+    balance = wallet.get_balance(message.from_user.id)
+
+    if used_free > 0:
+        summary = t("vol_summary_free", lang,
+                    server=panel_name,
+                    gb=total_gb,
+                    price=format_toman(total_price),
+                    free_gb=round(used_free, 2),
+                    discount=format_toman(free_discount),
+                    final_price=format_toman(final_price),
+                    balance=format_toman(balance))
+    else:
+        summary = t("vol_summary", lang,
+                    server=panel_name,
+                    gb=total_gb,
+                    price=format_toman(total_price),
+                    balance=format_toman(balance))
+    await _advance(message, state, summary, reply_markup=vol_confirm_kb(panel_id, lang))
+
+
+@router.callback_query(F.data.startswith("vol:confirm:"), BuyStates.volume_gb)
+async def vol_confirm(call: CallbackQuery, state: FSMContext):
+    """تأیید خرید حجمی — بررسی موجودی، سپس درخواست نام دلخواه."""
+    lang = repo.get_lang(call.from_user.id)
+    data = await state.get_data()
+    panel_id = int(call.data.split(":")[2])
+    total_gb = data.get("vol_gb")
+    total_price = float(data.get("vol_total_price", 0))
+
+    if not panel_id or not total_gb:
+        await call.answer("منقضی شده، دوباره تلاش کنید", show_alert=True)
+        await state.clear()
+        return
+
+    # بررسی اولیه موجودی با احتساب گیگ رایگان (بخش D — فروش حجمی)
+    tg_id = call.from_user.id
+    price_per_gb = total_price / total_gb if total_gb else 0.0
+    free_gb_balance = wallet.get_free_gb(tg_id)
+    used_free = min(free_gb_balance, float(total_gb))
+    payable = max(0.0, total_price - used_free * price_per_gb)
+
+    balance = wallet.get_balance(tg_id)
+    if balance < payable:
+        await state.clear()
+        await call.answer()
+        await call.message.edit_text(
+            t("insufficient_balance", lang,
+              balance=format_toman(balance), price=format_toman(payable)),
+            reply_markup=back_to_menu_kb(lang),
+        )
+        return
+
+    # موجودی کافی است — درخواست نام دلخواه
+    await state.set_state(BuyStates.volume_name)
+    await call.answer()
+    skip_label = t("skip_custom_name", lang)
+    await call.message.edit_text(
+        t("ask_custom_name", lang),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [ikb(skip_label, style=PRIMARY, callback_data="vol:name:skip")],
+            [ikb(t("cancel", lang), style=DANGER, callback_data="state:cancel")],
+        ]),
+    )
+
+
+async def _finalize_volume_purchase(bot, tg_id: int, lang: str,
+                                    panel_id: int, total_gb: int,
+                                    total_price: float,
+                                    custom_name: str,
+                                    edit_msg) -> None:
+    """کسر گیگ رایگان + کیف‌پول و ساخت سرویس حجمی. edit_msg: شیء Message برای ویرایش."""
+    # ===== کسر گیگ رایگان (بخش D — فروش حجمی) =====
+    price_per_gb = total_price / total_gb if total_gb > 0 else 0.0
+    free_gb_balance = wallet.get_free_gb(tg_id)
+    usable_gb = min(free_gb_balance, float(total_gb))
+    free_discount_amount = usable_gb * price_per_gb
+    final_price = max(0.0, total_price - free_discount_amount)
+
+    # کسر اتمیک گیگ رایگان از کیف پول
+    free_used_gb: float = 0.0
+    if usable_gb > 0:
+        free_used_gb = wallet.consume_free_gb(tg_id, usable_gb)
+        final_price = max(0.0, total_price - free_used_gb * price_per_gb)
+
+    def _restore_free(n: float) -> None:
+        if n > 0:
+            wallet.add_free_gb(tg_id, n, description=f"بازگشت گیگ رایگان سرویس حجمی ناموفق")
+
+    desc = f"خرید سرویس حجمی {total_gb}GB"
+    if free_used_gb:
+        desc += f" (گیگ رایگان: {round(free_used_gb, 2)})"
+
+    if final_price > 0 and not wallet.deduct(tg_id, final_price, description=desc):
+        _restore_free(free_used_gb)
+        balance = wallet.get_balance(tg_id)
+        await edit_msg.edit_text(
+            t("insufficient_balance", lang,
+              balance=format_toman(balance), price=format_toman(final_price)),
+            reply_markup=back_to_menu_kb(lang),
+        )
+        return
+
+    await edit_msg.edit_text("⏳ در حال ساخت سرویس..." if lang == "fa" else "⏳ Creating service...")
+    try:
+        res = await provisioning.create_volume_service(
+            tg_id, panel_id, total_gb, custom_name=custom_name)
+    except Exception as e:
+        if final_price > 0:
+            wallet.add_balance(tg_id, final_price, kind="refund",
+                               description=f"بازگشت وجه سرویس حجمی ناموفق: {e}")
+        _restore_free(free_used_gb)
+        await edit_msg.edit_text(
+            f"❌ خطا در ساخت سرویس و بازگشت وجه:\n{e}", parse_mode=None
+        )
+        return
+
+    log_action(tg_id, "purchase_volume",
+               f"panel={panel_id} gb={total_gb} service={res['service_id']} paid={final_price} free_gb={free_used_gb}")
+    config_block = config_delivery_text(res["config"], res.get("pretty_sub_link", ""), lang)
+    msg = t("buy_success", lang, config=config_block)
+    if free_used_gb:
+        breakdown = t("buy_breakdown_free", lang,
+                      free_gb=round(free_used_gb, 2),
+                      discount=format_toman(free_used_gb * price_per_gb))
+        msg = breakdown + "\n\n" + msg
+    await edit_msg.edit_text(msg, parse_mode="HTML",
+                             reply_markup=delivery_kb(res["service_id"], lang))
+
+
+@router.callback_query(F.data == "vol:name:skip", BuyStates.volume_name)
+async def vol_name_skip(call: CallbackQuery, state: FSMContext):
+    """رد کردن نام دلخواه در فروش حجمی."""
+    lang = repo.get_lang(call.from_user.id)
+    data = await state.get_data()
+    panel_id = data.get("vol_panel_id")
+    total_gb = data.get("vol_gb")
+    total_price = float(data.get("vol_total_price", 0))
+    await state.clear()
+    if not panel_id or not total_gb:
+        await call.answer("منقضی شده، دوباره تلاش کنید", show_alert=True)
+        return
+    await call.answer()
+    await _finalize_volume_purchase(
+        call.bot, call.from_user.id, lang,
+        panel_id, total_gb, total_price, "", call.message)
+
+
+@router.message(BuyStates.volume_name)
+async def vol_name_received(message: Message, state: FSMContext):
+    """دریافت نام دلخواه برای سرویس حجمی."""
+    lang = repo.get_lang(message.from_user.id)
+    data = await state.get_data()
+    panel_id = data.get("vol_panel_id")
+    total_gb = data.get("vol_gb")
+    total_price = float(data.get("vol_total_price", 0))
+
+    if not panel_id or not total_gb:
+        await state.clear()
+        await message.answer("منقضی شده، دوباره تلاش کنید.")
+        return
+
+    raw_name = (message.text or "").strip()
+    clean_name = provisioning.sanitize_custom_name(raw_name)
+    if not clean_name:
+        await _advance(
+            message, state,
+            t("custom_name_invalid", lang),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [ikb(t("skip_custom_name", lang), style=PRIMARY,
+                     callback_data="vol:name:skip")],
+                [ikb(t("cancel", lang), style=DANGER, callback_data="state:cancel")],
+            ]),
+        )
+        return
+
+    sent = await _advance(message, state, "⏳" if lang == "fa" else "⏳")
+    await state.clear()
+    await _finalize_volume_purchase(
+        message.bot, message.from_user.id, lang,
+        panel_id, total_gb, total_price, clean_name, sent)
