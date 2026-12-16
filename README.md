@@ -144,7 +144,7 @@ sanaei_bot/
 روی سرور خام، با کاربر root:
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/parhamgame13-code/nightnote-sanaei-bot/main/install.sh)
+bash <(curl -Ls https://raw.githubusercontent.com/parhamgame13-code/NightNote-sanaei-bot/main/install.sh)
 ```
 
 اسکریپت پیش‌نیازها را نصب می‌کند، سورس را در `/opt/nightnote-sanaei-bot` می‌گیرد و نصب تعاملی را شروع می‌کند (توکن ربات و آیدی ادمین موقع اجرا پرسیده می‌شود). برای به‌روزرسانی، همان یک خط را دوباره اجرا کنید.
@@ -154,7 +154,7 @@ bash <(curl -Ls https://raw.githubusercontent.com/parhamgame13-code/nightnote-sa
 ### ۱. دریافت کد
 
 ```bash
-git clone https://github.com/parhamgame13-code/nightnote-sanaei-bot.git sanaei_bot
+git clone https://github.com/parhamgame13-code/NightNote-sanaei-bot.git sanaei_bot
 cd sanaei_bot
 ```
 

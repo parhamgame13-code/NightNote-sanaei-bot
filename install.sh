@@ -4,7 +4,7 @@
 #     ساخته‌شده توسط کانال تلگرام @NightNote_official
 #
 # استفاده (روی سرور، با کاربر root یا sudo):
-#   bash <(curl -Ls https://raw.githubusercontent.com/parhamgame13-code/nightnote-sanaei-bot/main/install.sh)
+#   bash <(curl -Ls https://raw.githubusercontent.com/parhamgame13-code/NightNote-sanaei-bot/main/install.sh)
 #
 # اسکریپت: پیش‌نیازها را با apt نصب می‌کند، سورس را در
 # /opt/nightnote-sanaei-bot کلون/به‌روز می‌کند و بعد setup.sh تعاملی را
@@ -19,7 +19,7 @@
 
 set -euo pipefail
 
-REPO_URL="${REPO_URL:-https://github.com/parhamgame13-code/nightnote-sanaei-bot.git}"
+REPO_URL="${REPO_URL:-https://github.com/parhamgame13-code/NightNote-sanaei-bot.git}"
 BRANCH="${BRANCH:-main}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/nightnote-sanaei-bot}"
 
