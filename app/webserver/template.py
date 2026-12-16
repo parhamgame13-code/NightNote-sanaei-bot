@@ -23,7 +23,9 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import io
+import json
 import math
+import re
 from html import escape
 from typing import Optional
 
@@ -66,6 +68,8 @@ _UI_TEXT = {
         "copied": "کپی شد", "copy_failed": "کپی نشد، دستی کپی کن",
         "status_active": "فعال", "status_expired": "منقضی‌شده",
         "status_deleted": "حذف‌شده", "status_disabled": "غیرفعال",
+        "status_quota": "حجم تمام شده",
+        "inactive_notice": "این اشتراک در حال حاضر فعال نیست و کانفیگی برای اتصال ندارد. برای تمدید یا فعال‌سازی با پشتیبانی در تماس باشید.",
     },
     "en": {
         "sub_title": "Your Subscription", "tab_status": "Status", "tab_configs": "Configs",
@@ -83,6 +87,8 @@ _UI_TEXT = {
         "copied": "Copied", "copy_failed": "Copy failed, copy manually",
         "status_active": "Active", "status_expired": "Expired",
         "status_deleted": "Deleted", "status_disabled": "Disabled",
+        "status_quota": "Quota exhausted",
+        "inactive_notice": "This subscription is not currently active and has no configs to connect with. Please contact support to renew or reactivate.",
     },
 }
 
@@ -173,12 +179,18 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
                      configs_count: int, lang: str = "fa",
                      history: Optional[list[dict]] = None,
                      brand_color_hex: Optional[str] = None) -> str:
-    ui = _UI_TEXT.get(lang, _UI_TEXT["fa"])
+    if lang not in _UI_TEXT:
+        lang = "fa"
+    ui = _UI_TEXT[lang]
     is_rtl = lang == "fa"
-    qr = _qr_data_uri(sub_url)
+    is_active = status == "active"
+    qr = _qr_data_uri(sub_url) if is_active else ""
     safe_url = escape(sub_url)
     safe_brand = escape(brand or "My VPN")
-    accent = escape(brand_color_hex) if brand_color_hex else "#6366f1"
+    # فقط hex معتبر؛ escape به‌تنهایی جلوی تزریق CSS را نمی‌گیرد
+    accent = (brand_color_hex if brand_color_hex and
+              re.fullmatch(r"#[0-9a-fA-F]{3,8}", brand_color_hex.strip())
+              else "#6366f1")
     accent2 = "#06b6d4"
 
     # مقدار زنده‌ای که از پنل می‌گیریم (traffic) منبع درستیه، نه فیلد محلی total_gb —
@@ -229,6 +241,7 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
         "expired":  (ui["status_expired"], "#ef4444", "#ef4444"),
         "deleted":  (ui["status_deleted"], "#64748b", "#64748b"),
         "disabled": (ui["status_disabled"], "#f97316", "#f97316"),
+        "quota":    (ui["status_quota"], "#ef4444", "#ef4444"),
     }
     status_text, status_dot, status_ring = status_meta.get(status, (escape(status), "#94a3b8", "#94a3b8"))
     low_data_warn = (not is_unlimited) and used_pct >= 90 and status == "active"
@@ -241,7 +254,10 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
         f'<div class="chart-section chart-empty">{ui["chart_empty"]}</div>'
     )
 
-    import_buttons_html = _build_import_buttons_html(sub_url, brand or "NightNote", ui)
+    import_buttons_html = (_build_import_buttons_html(sub_url, brand or "NightNote", ui)
+                           if is_active else "")
+    inactive_notice_html = ("" if is_active else
+        f'<div class="inactive-notice">{escape(ui["inactive_notice"])}</div>')
 
     dir_attr = "rtl" if is_rtl else "ltr"
 
@@ -487,6 +503,7 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
     background: var(--chip-bg); color: var(--text); border: 1px solid var(--chip-border);
     box-shadow: none;
   }}
+  .inactive-notice {{ background: rgba(239,68,68,0.12); border: 1px solid rgba(239,68,68,0.35); color: var(--text); border-radius: 14px; padding: 13px 15px; font-size: 13px; line-height: 1.9; margin-bottom: 16px; text-align: center; }}
   .footer {{ text-align: center; font-size: 11px; color: var(--sub); margin-top: 18px; }}
   .footer b {{ background: linear-gradient(90deg, var(--accent), var(--accent2)); -webkit-background-clip: text; background-clip: text; color: transparent; }}
 
@@ -518,6 +535,7 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
     <div class="badge-wrap">
       <span class="badge"><span class="dot"></span>{status_text}</span>
     </div>
+    {inactive_notice_html}
 
     <div class="tab-nav">
       <button class="tab-btn active" data-tab="status" onclick="showTab('status')">{_ICON_STATUS_TAB}<span>{ui['tab_status']}</span></button>
@@ -576,15 +594,16 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
     </div>
 
     <div class="tab-panel" id="tab-configs">
-      <div class="qr-section">
+      {"" if is_active else inactive_notice_html}
+      <div class="qr-section" style="display:{"flex" if is_active else "none"}">
         <div class="qr-frame"><img src="{qr}" alt="QR Code"></div>
         <div class="qr-caption">{ui['scan_connect']}</div>
       </div>
 
       {import_buttons_html}
 
-      <button class="btn" id="copyBtn" onclick="copyLink()">{_ICON_COPY}{ui['copy_link']}</button>
-      <a class="btn secondary" href="{safe_url}" download="subscription.txt">{_ICON_FILE}{ui['download_direct']}</a>
+      {f'<button class="btn" id="copyBtn" onclick="copyLink()">{_ICON_COPY}{ui["copy_link"]}</button>' if is_active else ""}
+      {f'<a class="btn secondary" href="{safe_url}" download="subscription.txt">{_ICON_FILE}{ui["download_direct"]}</a>' if is_active else ""}
     </div>
 
     <div class="tab-panel" id="tab-guide">
@@ -616,8 +635,8 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
       setTimeout(function() {{ t.classList.remove('show'); }}, 1800);
     }}
     function copyLink() {{
-      var text = "{safe_url}";
-      function done(ok) {{ showToast(ok ? "{ui['copied']}" : "{ui['copy_failed']}"); }}
+      var text = {json.dumps(sub_url)};
+      function done(ok) {{ showToast(ok ? {json.dumps(ui['copied'], ensure_ascii=False)} : {json.dumps(ui['copy_failed'], ensure_ascii=False)}); }}
       if (navigator.clipboard && window.isSecureContext) {{
         navigator.clipboard.writeText(text).then(function() {{ done(true); }}).catch(function() {{ done(false); }});
       }} else {{
