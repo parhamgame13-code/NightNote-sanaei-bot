@@ -106,3 +106,31 @@ def test_middleware_leaves_keyboard_channel_and_loading_alone(monkeypatch):
 
     out = _run_middleware(SendMessage(chat_id=555, text="⏳ در حال ساخت..."))
     assert out.reply_markup is None
+
+
+def test_premium_emoji_menu_300_mappings_fits(monkeypatch):
+    from app.handlers import admin
+    fake = {chr(0x1F600 + i): str(5368000000000000000 + i) for i in range(300)}
+    monkeypatch.setattr(admin, "get_registered_emojis", lambda: fake)
+    monkeypatch.setattr(admin, "is_premium_active", lambda: True)
+    for page in (0, 1, 29, 999):
+        text, markup = admin._premium_emoji_menu_content(page)
+        assert len(text) < 4096
+        assert "300" in text and "روشن" in text
+        assert len(markup.inline_keyboard) <= 15
+    text, markup = admin._premium_emoji_menu_content(0)
+    cbs = _callbacks(markup)
+    assert "adm:emoji_export" in cbs and "adm:emoji_page:1" in cbs
+    assert sum(1 for c in cbs if c.startswith("delemojiN:")) == 10
+
+
+def test_cap_long_text():
+    from app.middlewares.navigation import cap_long_text
+    assert cap_long_text("کوتاه") == "کوتاه"
+    long = "\n".join(f"خط {i} " + "x" * 50 for i in range(300))
+    capped = cap_long_text(long)
+    assert len(capped) <= 4000 and "حذف شد" in capped
+    html = "<b>" + "y" * 5000
+    capped = cap_long_text(html)
+    assert len(capped) <= 4000
+    assert cap_long_text("z" * 2000, 1000).__len__() <= 1000

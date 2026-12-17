@@ -11,13 +11,14 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import functools
+import json
 import re
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardMarkup, Message
 
 from app.config import settings
 from app.database.db import get_session, get_setting, set_setting
@@ -4071,16 +4072,43 @@ async def toggle_premium_emoji(call: CallbackQuery):
     await _render_settings(call)
 
 
-def _premium_emoji_menu_content() -> tuple[str, InlineKeyboardMarkup]:
+_EMOJI_PAGE_SIZE = 10
+
+
+def _premium_emoji_menu_content(page: int = 0) -> tuple[str, InlineKeyboardMarkup]:
+    """منوی خلاصه ایموجی پریمیوم: با صدها نگاشت هم متن زیر سقف ۴۰۹۶
+    تلگرام می‌ماند و دکمه‌ها صفحه‌بندی می‌شوند (قبلاً MESSAGE_TOO_LONG)."""
     items = list(get_registered_emojis().items())
+    active = is_premium_active()
     lines = ["🎨 مدیریت ایموجی‌های پریمیوم\n",
-              "هر ایموجی که اینجا ثبت کنی، همه‌جای ربات (متن‌ها + دکمه‌ها) که همون "
-              "کاراکتر توشه، خودکار پریمیوم می‌شه — نیازی به تغییر متن‌ها نیست.\n"]
+             f"وضعیت: {'✅ روشن' if active else '⏸ خاموش'}",
+             f"تعداد نگاشت ثبت‌شده: {len(items)}",
+             "هر ایموجی ثبت‌شده همه‌جای ربات (متن‌ها + دکمه‌ها) خودکار "
+             "پریمیوم می‌شود.\n"]
     rows = []
     if items:
-        for idx, (char, emoji_id) in enumerate(items):
+        sample = " ".join(char for char, _ in items[:30])
+        lines.append(f"نمونه: {sample}" + (" …" if len(items) > 30 else ""))
+        pages = (len(items) + _EMOJI_PAGE_SIZE - 1) // _EMOJI_PAGE_SIZE
+        page = max(0, min(page, pages - 1))
+        start = page * _EMOJI_PAGE_SIZE
+        lines.append(f"\nحذف نگاشت — صفحه {page + 1} از {pages}:")
+        for idx, (char, emoji_id) in enumerate(
+                items[start:start + _EMOJI_PAGE_SIZE], start=start):
             lines.append(f"{char}  →  ثبت‌شده (…{emoji_id[-6:]})")
-            rows.append([ikb(f"🗑 حذف {char}", style=DANGER, callback_data=f"delemojiN:{idx}")])
+            rows.append([ikb(f"🗑 حذف {char}", style=DANGER,
+                             callback_data=f"delemojiN:{idx}:{page}")])
+        nav = []
+        if page > 0:
+            nav.append(ikb("⬅️ قبلی", style=PRIMARY,
+                           callback_data=f"adm:emoji_page:{page - 1}"))
+        if page < pages - 1:
+            nav.append(ikb("بعدی ➡️", style=PRIMARY,
+                           callback_data=f"adm:emoji_page:{page + 1}"))
+        if nav:
+            rows.append(nav)
+        rows.append([ikb("📄 دریافت لیست کامل (فایل)", style=PRIMARY,
+                         callback_data="adm:emoji_export")])
     else:
         lines.append("هنوز هیچ ایموجی‌ای ثبت نشده.")
     rows.append([ikb("➕ افزودن ایموجی جدید", style=SUCCESS, callback_data="addemoji")])
@@ -4088,8 +4116,8 @@ def _premium_emoji_menu_content() -> tuple[str, InlineKeyboardMarkup]:
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def _render_premium_emoji_menu(call: CallbackQuery) -> None:
-    text, markup = _premium_emoji_menu_content()
+async def _render_premium_emoji_menu(call: CallbackQuery, page: int = 0) -> None:
+    text, markup = _premium_emoji_menu_content(page)
     await call.message.edit_text(text, reply_markup=markup)
     await call.answer()
 
@@ -4099,6 +4127,27 @@ async def _render_premium_emoji_menu(call: CallbackQuery) -> None:
 async def premium_emoji_menu(call: CallbackQuery, state: FSMContext):
     await state.clear()
     await _render_premium_emoji_menu(call)
+
+
+@router.callback_query(F.data.startswith("adm:emoji_page:"))
+@_manage_only
+async def premium_emoji_page(call: CallbackQuery):
+    try:
+        page = int(call.data.rsplit(":", 1)[1])
+    except ValueError:
+        page = 0
+    await _render_premium_emoji_menu(call, page)
+
+
+@router.callback_query(F.data == "adm:emoji_export")
+@_manage_only
+async def premium_emoji_export(call: CallbackQuery):
+    items = get_registered_emojis()
+    payload = json.dumps(items, ensure_ascii=False, indent=2).encode()
+    await call.message.answer_document(
+        BufferedInputFile(payload, filename="premium-emojis.json"),
+        caption=f"لیست کامل {len(items)} نگاشت ایموجی پریمیوم")
+    await call.answer()
 
 
 @router.callback_query(F.data == "addemoji")
@@ -4156,8 +4205,10 @@ async def setemoji_do(message: Message, state: FSMContext):
 @_manage_only
 async def delemoji(call: CallbackQuery):
     try:
-        idx = int(call.data.split(":", 1)[1])
-    except ValueError:
+        parts = call.data.split(":")
+        idx = int(parts[1])
+        page = int(parts[2]) if len(parts) > 2 else 0
+    except (ValueError, IndexError):
         await call.answer("نامعتبر", show_alert=True)
         return
     items = list(get_registered_emojis().items())
@@ -4169,7 +4220,7 @@ async def delemoji(call: CallbackQuery):
     unregister_emoji(char)
     log_action(call.from_user.id, "del_premium_emoji", char)
     await call.answer(f"{char} پاک شد.", show_alert=True)
-    await _render_premium_emoji_menu(call)
+    await _render_premium_emoji_menu(call, page)
 
 
 async def _broadcast_bot_online(bot: Bot) -> None:

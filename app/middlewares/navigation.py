@@ -31,6 +31,26 @@ from aiogram.methods import (
 
 log = logging.getLogger("navigation")
 
+# سقف امن متن پیام تلگرام ۴۰۹۶ و کپشن ۱۰۲۴ کاراکتر است؛ متن داینامیک
+# بلند (لیست کاربران/سرویس‌ها/گزارش‌ها) نباید MESSAGE_TOO_LONG بدهد.
+_MAX_TEXT = 4000
+_MAX_CAPTION = 1000
+_TRUNCATED_NOTE = "\n\n… (ادامه متن به‌علت محدودیت طول پیام حذف شد)"
+
+
+def cap_long_text(text: str, limit: int = _MAX_TEXT) -> str:
+    """برش امن متن بلند در مرز خط، بدون شکستن تگ HTML باز."""
+    if not text or len(text) <= limit:
+        return text
+    cut = text[:limit - len(_TRUNCATED_NOTE)]
+    if "\n" in cut:
+        cut = cut.rsplit("\n", 1)[0]
+    # تگ ناتمام انتهایی (<tg-emoji ... یا <b) حذف شود
+    lt, gt = cut.rfind("<"), cut.rfind(">")
+    if lt > gt:
+        cut = cut[:lt].rstrip()
+    return cut + _TRUNCATED_NOTE
+
 _NAV_METHODS = (SendMessage, EditMessageText, SendPhoto, SendDocument,
                 CopyMessage)
 _LOADING_PREFIXES = ("⏳",)
@@ -68,6 +88,18 @@ class NavigationRequestMiddleware(BaseRequestMiddleware):
         bot: Any,
         method: Any,
     ) -> Any:
+        if isinstance(method, (SendMessage, EditMessageText)):
+            if getattr(method, "text", None):
+                capped = cap_long_text(str(method.text))
+                if capped != method.text:
+                    method.text = capped
+                    method.entities = None
+        if isinstance(method, (SendPhoto, SendDocument)):
+            if getattr(method, "caption", None):
+                capped = cap_long_text(str(method.caption), _MAX_CAPTION)
+                if capped != method.caption:
+                    method.caption = capped
+                    method.caption_entities = None
         if isinstance(method, _NAV_METHODS):
             chat_id = getattr(method, "chat_id", None)
             # کپیِ پیش‌نمایش همگانی در چت خود ادمین عین پیام اصلی می‌ماند.
