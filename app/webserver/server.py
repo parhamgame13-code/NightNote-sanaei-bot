@@ -30,12 +30,12 @@ import asyncio
 import base64
 import datetime as dt
 import hashlib
-import json
 import logging
 import math
 import re
 import time
 from collections import defaultdict, deque
+from urllib.parse import quote
 
 from aiohttp import web
 from aiohttp.web_log import AccessLogger
@@ -154,10 +154,12 @@ def _security_headers(resp: web.Response, *, html: bool = False) -> web.Response
 
 def build_info_config(*, disp_name: str, traffic: dict | None,
                       total_gb: int, expire_at) -> str | None:
-    """کانفیگ اطلاعاتی اول ساب (JSON کامل Xray، فقط نمایشی): remarks آن
+    """کانفیگ اطلاعاتی اول ساب (لینک vless نمایشی به 127.0.0.1): اسم آن
     حجم و روزهای باقی‌مانده را داخل اپ نشان می‌دهد، مثل فروشنده‌های
-    حرفه‌ای. خروجی socks محلی است و کانفیگ واقعی کاربر را دست نمی‌زند.
-    اگر نه traffic پنل باشد نه حجم سرویس، None برمی‌گردد (بدون آیتم)."""
+    حرفه‌ای. JSON خام را بعضی اپ‌ها در لیست base64 نادیده می‌گیرند،
+    برای همین لینک vless است؛ به هیچ سروری وصل نمی‌شود و کانفیگ واقعی
+    کاربر را دست نمی‌زند. اگر نه traffic پنل باشد نه حجم سرویس، None
+    برمی‌گردد (بدون آیتم)."""
     if traffic:
         total = int(traffic.get("total") or 0)
         if total <= 0 and total_gb:
@@ -175,40 +177,10 @@ def build_info_config(*, disp_name: str, traffic: dict | None,
     else:
         days_text = "∞Day"
     name = disp_name or "NightNote"
-    cfg = {
-        "dns": {"queryStrategy": "UseIP",
-                "servers": [{"address": "8.8.8.8", "skipFallback": False}],
-                "tag": "dns_out"},
-        "inbounds": [
-            {"listen": "127.0.0.1", "port": 10808, "protocol": "socks",
-             "settings": {"auth": "noauth", "udp": True, "userLevel": 8},
-             "sniffing": {"destOverride": ["http", "tls", "quic", "fakedns"],
-                          "enabled": True},
-             "tag": "mixed"},
-            {"listen": "127.0.0.1", "port": 10809, "protocol": "http",
-             "settings": {"userLevel": 8}, "tag": "http"},
-        ],
-        "log": {"loglevel": "warning"},
-        "outbounds": [
-            {"protocol": "socks",
-             "settings": {"servers": [{"address": "127.0.0.1", "port": 1080}]},
-             "tag": "proxy"},
-            {"protocol": "freedom", "settings": {"redirect": ""}, "tag": "direct"},
-            {"protocol": "blackhole",
-             "settings": {"response": {"type": "http"}}, "tag": "block"},
-        ],
-        "policy": {"levels": {"8": {"connIdle": 300, "downlinkOnly": 1,
-                                     "handshake": 4, "uplinkOnly": 1}},
-                   "system": {"statsOutboundDownlink": True,
-                              "statsOutboundUplink": True}},
-        "remarks": f"{name} ❪{remaining}❫-❪{days_text}❫",
-        "routing": {"domainStrategy": "AsIs",
-                    "rules": [{"network": "tcp,udp", "outboundTag": "proxy",
-                               "type": "field"}]},
-        "stats": {},
-    }
-    return json.dumps(cfg, ensure_ascii=False, separators=(",", ":"))
-
+    remarks = f"{name} ❪{remaining}❫-❪{days_text}❫"
+    return ("vless://00000000-0000-0000-0000-000000000000@127.0.0.1:443"
+            "?encryption=none&security=none&type=tcp#"
+            + quote(remarks, safe=""))
 
 def _apply_sub_headers(resp: web.Response, *, traffic: dict | None, total_gb: int,
                         expire_at, disp_name: str, token: str = "") -> None:

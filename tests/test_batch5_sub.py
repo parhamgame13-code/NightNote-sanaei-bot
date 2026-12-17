@@ -479,6 +479,14 @@ def test_sub_title_brand_not_duplicated(monkeypatch):
 
 
 # ── کانفیگ اطلاعاتی اول ساب ──────────────────────────────────────────
+def _info_remarks(line):
+    from urllib.parse import unquote
+    assert line.startswith(
+        "vless://00000000-0000-0000-0000-000000000000@127.0.0.1:443"
+        "?encryption=none&security=none&type=tcp#")
+    return unquote(line.split("#", 1)[1])
+
+
 def test_info_config_unlimited_remarks():
     from app.webserver.server import build_info_config
     exp = dt.datetime.now(dt.UTC) + dt.timedelta(days=89, hours=12)
@@ -486,10 +494,9 @@ def test_info_config_unlimited_remarks():
         disp_name="Parhambld",
         traffic={"up": 1024 ** 3, "down": 2 * 1024 ** 3, "total": 0},
         total_gb=0, expire_at=exp)
-    cfg = json.loads(line)
-    assert cfg["remarks"] == "Parhambld ❪∞❫-❪90Day❫"
-    assert cfg["outbounds"][0]["protocol"] == "socks"
-    assert cfg["inbounds"][0]["port"] == 10808
+    assert _info_remarks(line) == "Parhambld ❪∞❫-❪90Day❫"
+    # remarks باید URL-encode شده باشد (فاصله/پرانتز خام در لینک نباشد)
+    assert " " not in line and "❪" not in line
 
 
 def test_info_config_volume_remaining():
@@ -500,11 +507,11 @@ def test_info_config_volume_remaining():
         traffic={"up": int(1.5 * 1024 ** 3), "down": int(5.28 * 1024 ** 3),
                  "total": 10 * 1024 ** 3},
         total_gb=10, expire_at=exp)
-    assert json.loads(line)["remarks"] == "Ali ❪3.22GB❫-❪10Day❫"
+    assert _info_remarks(line) == "Ali ❪3.22GB❫-❪10Day❫"
     # بدون traffic: حجم سرویس، مصرف صفر
     line = build_info_config(disp_name="Ali", traffic=None, total_gb=50,
                              expire_at=exp)
-    assert json.loads(line)["remarks"] == "Ali ❪50.00GB❫-❪10Day❫"
+    assert _info_remarks(line) == "Ali ❪50.00GB❫-❪10Day❫"
     # نه traffic نه حجم: بدون کانفیگ اطلاعاتی
     assert build_info_config(disp_name="Ali", traffic=None, total_gb=0,
                              expire_at=exp) is None
@@ -519,7 +526,7 @@ def test_info_config_first_in_raw_not_in_clash(monkeypatch):
     lines = [info, VLESS]
     body = base64.b64decode(base64.b64encode("\n".join(lines).encode())).decode()
     first, second = body.splitlines()
-    assert json.loads(first)["remarks"].startswith("Ali ")
+    assert _info_remarks(first).startswith("Ali ")
     assert second == VLESS
     clash = build_clash_yaml([VLESS], remark_prefix="Ali")
-    assert "❪" not in clash and "10808" not in clash
+    assert "❪" not in clash and "127.0.0.1" not in clash
