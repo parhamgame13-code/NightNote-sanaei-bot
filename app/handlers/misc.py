@@ -17,13 +17,52 @@ from app.database.db import get_session
 from app.database.models import Ticket, TicketMessage, User
 from app.handlers.states import SupportStates
 from app.keyboards.menus import back_to_menu_kb
-from app.keyboards.styled import DANGER, ikb
+from app.keyboards.styled import DANGER, PRIMARY, SUCCESS, ikb
 from app.services import repo
 from app.services.settings_store import get_biz
 from app.utils.helpers import esc
 from app.utils.i18n import t
 
 router = Router()
+
+
+WHY_TEXT = {
+    "fa": ("🌙 <b>چرا NightNote؟</b>\n\n"
+           "⚡️ <b>دو مسیر اتصال:</b> ریالیتی پرسرعت + CDN برای وقتی شبکه شلوغه؛ "
+           "هر دو توی یک لینک اشتراک\n"
+           "🚀 <b>تحویل آنی:</b> بلافاصله بعد از پرداخت، بدون انتظار\n"
+           "📊 <b>شفاف:</b> حجم و روزهای باقی‌مانده همیشه جلوی چشمته\n"
+           "🎁 <b>تست رایگان و هدیه دعوت:</b> اول تست کن، بعد بخر؛ دوستت رو بیار، گیگ هدیه بگیر\n"
+           "💬 <b>پشتیبانی پاسخ‌گو</b> همین‌جا توی ربات"),
+    "en": ("🌙 <b>Why NightNote?</b>\n\n"
+           "⚡️ <b>Two routes:</b> fast Reality + CDN for busy networks, in one subscription link\n"
+           "🚀 <b>Instant delivery</b> right after payment\n"
+           "📊 <b>Transparent:</b> remaining data and days always visible\n"
+           "🎁 <b>Free trial & invite gifts</b>\n"
+           "💬 <b>Responsive support</b> inside the bot"),
+}
+
+
+@router.callback_query(F.data == "menu:why")
+async def why_nightnote(call: CallbackQuery, state: FSMContext):
+    await state.clear()
+    lang = repo.get_lang(call.from_user.id)
+    fa = lang == "fa"
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [ikb("🛒 خرید اشتراک" if fa else "🛒 Buy Subscription",
+             style=SUCCESS, callback_data="menu:buy")],
+        [ikb("🎁 تست رایگان" if fa else "🎁 Free Trial",
+             style=PRIMARY, callback_data="menu:trial"),
+         ikb("🏠 منوی اصلی" if fa else "🏠 Main Menu",
+             style=PRIMARY, callback_data="menu:home")],
+    ])
+    try:
+        await call.message.edit_text(WHY_TEXT.get(lang, WHY_TEXT["fa"]),
+                                     parse_mode="HTML", reply_markup=kb)
+    except Exception:
+        await call.message.answer(WHY_TEXT.get(lang, WHY_TEXT["fa"]),
+                                  parse_mode="HTML", reply_markup=kb)
+    await call.answer()
 
 
 @router.callback_query(F.data == "menu:tutorial")

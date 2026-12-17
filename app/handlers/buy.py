@@ -334,6 +334,17 @@ async def show_plan_detail(call: CallbackQuery):
         text = t("plan_card", lang, title=plan.title, desc=plan.description or "",
                  gb=_gb_text(plan, lang), days=_days_text(plan, lang),
                  price=format_toman(plan.price))
+        # مقایسه آسان: قیمت هر گیگ / هر روز
+        if plan.price:
+            bits = []
+            if plan.gb:
+                bits.append(f"گیگی {int(round(plan.price / plan.gb)):,} تومان" if lang == "fa"
+                            else f"{int(round(plan.price / plan.gb)):,} per GB")
+            if plan.days:
+                bits.append(f"روزی {int(round(plan.price / plan.days)):,} تومان" if lang == "fa"
+                            else f"{int(round(plan.price / plan.days)):,} per day")
+            if bits:
+                text += "\n💡 " + " • ".join(bits)
     await call.message.edit_text(text, reply_markup=confirm_buy_kb(plan_id, lang))
 
 

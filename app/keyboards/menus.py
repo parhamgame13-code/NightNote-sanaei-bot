@@ -55,9 +55,11 @@ def main_menu_kb(lang: str, is_admin: bool = False,
         [
             ikb("📚 آموزش اتصال" if fa else "📚 Setup Guide",
                 style=PRIMARY, callback_data="menu:tutorial"),
-            ikb("🌐 زبان" if fa else "🌐 Language",
-                style=PRIMARY, callback_data="menu:lang"),
+            ikb("🌙 چرا NightNote؟" if fa else "🌙 Why NightNote?",
+                style=PRIMARY, callback_data="menu:why"),
         ],
+        [ikb("🌐 زبان" if fa else "🌐 Language",
+             style=PRIMARY, callback_data="menu:lang")],
     ]
     if is_admin:
         rows.append([ikb("⚙️ پنل مدیریت" if fa else "⚙️ Admin Panel",
@@ -122,13 +124,36 @@ def categories_kb(categories: list[str], lang: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def best_value_plan_id(plans):
+    """بهترین ارزش خرید: کمترین قیمت هر گیگ (پلن نامحدود: کمترین قیمت هر روز)."""
+    best, best_score = None, None
+    for p in plans:
+        if not p.price or p.price <= 0:
+            continue
+        if p.gb:
+            score = p.price / p.gb
+        elif p.days:
+            score = p.price / p.days
+        else:
+            continue
+        if best_score is None or score < best_score:
+            best, best_score = p.id, score
+    return best if len(plans) > 1 else None
+
+
 def plans_kb(plans, lang: str) -> InlineKeyboardMarkup:
     rows = []
+    best_id = best_value_plan_id(plans)
     for p in plans:
         gb_str = f"{p.gb} GB" if p.gb else "∞"
         days_str = (f"{p.days} روز" if lang == "fa" else f"{p.days}d") if p.days else "∞"
         label = f"{p.title}  •  {gb_str}  •  {days_str}  •  {int(p.price):,}ت"
-        rows.append([ikb(label, style=PRIMARY, callback_data=f"plan:{p.id}")])
+        if p.gb and p.price:
+            label += f"  •  گیگی {int(round(p.price / p.gb)):,}ت" if lang == "fa" else f"  •  {int(round(p.price / p.gb)):,}/GB"
+        if p.id == best_id:
+            label = ("⭐ پیشنهاد ما • " if lang == "fa" else "⭐ Best value • ") + label
+        rows.append([ikb(label, style=SUCCESS if p.id == best_id else PRIMARY,
+                         callback_data=f"plan:{p.id}")])
     rows.append([ikb(t("back", lang), style=DANGER, callback_data="buy:back")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -228,6 +253,8 @@ def delivery_kb(service_id: int, lang: str) -> InlineKeyboardMarkup:
     کانفیگ خام در پیام جدا، کاربر با همین دکمه خودش درخواستش می‌کند."""
     return InlineKeyboardMarkup(inline_keyboard=[
         [ikb(t("btn_config", lang), style=SUCCESS, callback_data=f"svc_cfg:{service_id}")],
+        [ikb("🎁 دعوت دوست، هدیه بگیر" if lang == "fa" else "🎁 Invite a friend, get a gift",
+             style=PRIMARY, callback_data="menu:referral")],
         [_home_btn(lang)],
     ])
 
