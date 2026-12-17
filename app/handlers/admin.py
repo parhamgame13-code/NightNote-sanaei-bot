@@ -49,6 +49,7 @@ from app.services.settings_store import (
     set_biz,
     set_bot_active,
 )
+from app.utils.emoji_usage import build_usage_index
 from app.utils.helpers import (
     code_html,
     esc,
@@ -4072,19 +4073,36 @@ async def toggle_premium_emoji(call: CallbackQuery):
     await _render_settings(call)
 
 
-_EMOJI_PAGE_SIZE = 10
+_EMOJI_PAGE_SIZE = 5
+_EMOJI_USAGE_SHOWN = 3
+
+
+def _premium_emoji_export_payload() -> bytes:
+    """لیست کامل نگاشت‌ها + محل استفاده هر ایموجی، به‌صورت فایل JSON."""
+    items = get_registered_emojis()
+    usage_index = build_usage_index(items.keys())
+    data = {
+        char: {
+            "id": emoji_id,
+            "usages": [{"section": u.section, "sample": u.sample}
+                       for u in usage_index.get(char, [])],
+        }
+        for char, emoji_id in items.items()
+    }
+    return json.dumps(data, ensure_ascii=False, indent=2).encode()
 
 
 def _premium_emoji_menu_content(page: int = 0) -> tuple[str, InlineKeyboardMarkup]:
     """منوی خلاصه ایموجی پریمیوم: با صدها نگاشت هم متن زیر سقف ۴۰۹۶
-    تلگرام می‌ماند و دکمه‌ها صفحه‌بندی می‌شوند (قبلاً MESSAGE_TOO_LONG)."""
+    تلگرام می‌ماند و دکمه‌ها صفحه‌بندی می‌شوند (قبلاً MESSAGE_TOO_LONG).
+    زیر هر ایموجی محل‌های استفاده‌اش در متن‌ها/دکمه‌های ربات نوشته می‌شود."""
     items = list(get_registered_emojis().items())
     active = is_premium_active()
     lines = ["🎨 مدیریت ایموجی‌های پریمیوم\n",
              f"وضعیت: {'✅ روشن' if active else '⏸ خاموش'}",
              f"تعداد نگاشت ثبت‌شده: {len(items)}",
              "هر ایموجی ثبت‌شده همه‌جای ربات (متن‌ها + دکمه‌ها) خودکار "
-             "پریمیوم می‌شود.\n"]
+             "پریمیوم می‌شود. زیر هر ایموجی نوشته شده کجای ربات به کار رفته.\n"]
     rows = []
     if items:
         sample = " ".join(char for char, _ in items[:30])
@@ -4092,10 +4110,19 @@ def _premium_emoji_menu_content(page: int = 0) -> tuple[str, InlineKeyboardMarku
         pages = (len(items) + _EMOJI_PAGE_SIZE - 1) // _EMOJI_PAGE_SIZE
         page = max(0, min(page, pages - 1))
         start = page * _EMOJI_PAGE_SIZE
-        lines.append(f"\nحذف نگاشت — صفحه {page + 1} از {pages}:")
-        for idx, (char, emoji_id) in enumerate(
-                items[start:start + _EMOJI_PAGE_SIZE], start=start):
-            lines.append(f"{char}  →  ثبت‌شده (…{emoji_id[-6:]})")
+        page_items = items[start:start + _EMOJI_PAGE_SIZE]
+        usage_index = build_usage_index(char for char, _ in page_items)
+        lines.append(f"\nنگاشت‌ها و محل استفاده — صفحه {page + 1} از {pages}:")
+        for idx, (char, emoji_id) in enumerate(page_items, start=start):
+            lines.append(f"\n{char}  →  ثبت‌شده (…{emoji_id[-6:]})")
+            usages = usage_index.get(char, [])
+            if not usages:
+                lines.append("   بدون استفاده در متن‌های فعلی")
+            for usage in usages[:_EMOJI_USAGE_SHOWN]:
+                lines.append(f"   📍 {esc(usage.section)}: «{esc(usage.sample)}»")
+            extra = len(usages) - _EMOJI_USAGE_SHOWN
+            if extra > 0:
+                lines.append(f"   و {extra} جای دیگر")
             rows.append([ikb(f"🗑 حذف {char}", style=DANGER,
                              callback_data=f"delemojiN:{idx}:{page}")])
         nav = []
@@ -4143,10 +4170,10 @@ async def premium_emoji_page(call: CallbackQuery):
 @_manage_only
 async def premium_emoji_export(call: CallbackQuery):
     items = get_registered_emojis()
-    payload = json.dumps(items, ensure_ascii=False, indent=2).encode()
+    payload = _premium_emoji_export_payload()
     await call.message.answer_document(
         BufferedInputFile(payload, filename="premium-emojis.json"),
-        caption=f"لیست کامل {len(items)} نگاشت ایموجی پریمیوم")
+        caption=f"لیست کامل {len(items)} نگاشت ایموجی پریمیوم + محل استفاده هرکدام")
     await call.answer()
 
 

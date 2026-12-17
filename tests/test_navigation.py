@@ -113,7 +113,7 @@ def test_premium_emoji_menu_300_mappings_fits(monkeypatch):
     fake = {chr(0x1F600 + i): str(5368000000000000000 + i) for i in range(300)}
     monkeypatch.setattr(admin, "get_registered_emojis", lambda: fake)
     monkeypatch.setattr(admin, "is_premium_active", lambda: True)
-    for page in (0, 1, 29, 999):
+    for page in (0, 1, 59, 999):
         text, markup = admin._premium_emoji_menu_content(page)
         assert len(text) < 4096
         assert "300" in text and "روشن" in text
@@ -121,7 +121,7 @@ def test_premium_emoji_menu_300_mappings_fits(monkeypatch):
     text, markup = admin._premium_emoji_menu_content(0)
     cbs = _callbacks(markup)
     assert "adm:emoji_export" in cbs and "adm:emoji_page:1" in cbs
-    assert sum(1 for c in cbs if c.startswith("delemojiN:")) == 10
+    assert sum(1 for c in cbs if c.startswith("delemojiN:")) == 5
 
 
 def test_cap_long_text():
