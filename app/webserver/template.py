@@ -189,8 +189,8 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
     # فقط hex معتبر؛ escape به‌تنهایی جلوی تزریق CSS را نمی‌گیرد
     accent = (brand_color_hex if brand_color_hex and
               re.fullmatch(r"#[0-9a-fA-F]{3,8}", brand_color_hex.strip())
-              else "#6366f1")
-    accent2 = "#06b6d4"
+              else "#9aafc2")
+    accent2 = accent
 
     # مقدار زنده‌ای که از پنل می‌گیریم (traffic) منبع درستیه، نه فیلد محلی total_gb —
     # چون بعضی سرویس‌ها (مثل تست رایگان با سقف MB) توی دیتابیس ما total_gb=0
@@ -561,6 +561,80 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
   .config-copy {{ display: inline-flex; align-items: center; gap: 6px; flex: none; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--chip-border); background: linear-gradient(90deg, var(--accent), var(--accent2)); color: #fff; font-family: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }}
   .config-copy svg {{ width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }}
   .config-copy:active {{ transform: scale(0.95); }}
+
+  /* ── Night / editorial redesign ─────────────────────────────────── */
+  :root {{
+    --glass-bg: #11151a; --glass-border: #29313a; --glass-hi: rgba(255,255,255,0.06);
+    --text: #edf1f5; --sub: #98a3af; --bg1: #090c10; --bg2: #090c10; --bg3: #090c10;
+    --chip-bg: #171d24; --chip-border: #29313a; --shadow: 0 24px 70px rgba(0,0,0,0.42);
+    --track: #29313a;
+  }}
+  body {{ background: #090c10; padding: 32px 16px; }}
+  .orb {{ display: none; }}
+  .card {{
+    max-width: 460px; padding: 28px 25px 22px; background: #11151a;
+    border: 1px solid #29313a; border-radius: 22px;
+    box-shadow: 0 24px 70px rgba(0,0,0,0.42);
+    backdrop-filter: none; -webkit-backdrop-filter: none;
+  }}
+  .card::before {{ display: none; }}
+  .brand-row {{ justify-content: flex-start; margin-bottom: 8px; }}
+  .brand-mark {{ width: 34px; height: 34px; border-radius: 10px; background: var(--accent); box-shadow: none; }}
+  .brand-mark svg {{ stroke: #10151b; }}
+  h1 {{ text-align: start; font-size: 20px; letter-spacing: 0; }}
+  .tagline {{ text-align: start; margin: 0 0 17px; font-size: 12px; }}
+  .badge-wrap {{ justify-content: flex-start; margin-bottom: 18px; }}
+  .badge {{ padding: 5px 11px; border-radius: 8px; background: rgba(34,197,94,.08); border: 1px solid rgba(34,197,94,.18); font-size: 11.5px; }}
+  .dot {{ width: 6px; height: 6px; }}
+  .tab-nav {{ gap: 3px; padding: 4px; margin-bottom: 20px; border-radius: 12px; background: #0c1015; border: 1px solid #252d36; }}
+  .tab-btn {{ min-height: 39px; border-radius: 9px; font-size: 12px; color: #8d99a6; }}
+  .tab-btn.active {{ color: #10151b; background: var(--accent); box-shadow: none; }}
+  .tab-btn.active svg {{ stroke: #10151b; }}
+  .ring-section {{ margin: 2px 0 4px; }}
+  .ring-wrap {{ width: 138px; height: 138px; }}
+  .ring-track {{ stroke: #28313a; }}
+  .ring-fill {{ stroke: var(--accent); }}
+  .ring-pct {{ font-size: 27px; }}
+  .usage-label {{ margin: 8px 0 18px; font-size: 12px; }}
+  .progress-track {{ height: 7px; background: #29313a; }}
+  .progress-fill {{ background: var(--accent); }}
+  .progress-labels {{ font-size: 10.5px; }}
+  .hero-stats {{ gap: 8px; margin-bottom: 10px; }}
+  .hero-stat {{ padding: 13px 11px; text-align: start; background: #171d24; border: 1px solid #29313a; border-radius: 13px; }}
+  .hero-stat .v {{ font-size: 15px; }}
+  .hero-stat .l {{ font-size: 10.5px; }}
+  .stat-grid {{ gap: 8px; }}
+  .stat-card {{ background: #171d24; border: 1px solid #29313a; border-radius: 13px; }}
+  .stat-icon.up, .stat-icon.down {{ color: var(--accent); }}
+  .chart-section.chart-empty, .info, .config-row, .import-btn {{ background: #171d24; border: 1px solid #29313a; border-radius: 12px; }}
+  .section-title {{ color: #c1cbd4; font-size: 12px; }}
+  .info summary {{ color: #c1cbd4; }}
+  .info[open] summary {{ border-bottom-color: #29313a; }}
+  .row {{ border-bottom-color: #29313a; }}
+  .import-grid {{ gap: 7px; }}
+  .import-btn {{ min-height: 43px; font-size: 12px; transition: border-color .15s ease, background .15s ease; }}
+  .import-btn svg {{ stroke: var(--accent); }}
+  .import-btn.preferred {{ order: -1; border-color: var(--accent); background: rgba(154,175,194,.08); }}
+  .btn {{ border-radius: 11px; background: var(--accent); color: #10151b; box-shadow: none; font-size: 13.5px; }}
+  .btn.secondary {{ background: #171d24; color: var(--text); border: 1px solid #29313a; }}
+  .config-row {{ padding: 12px; }}
+  .config-copy {{ border-radius: 9px; border: 0; background: var(--accent); color: #10151b; }}
+  .qr-frame {{ padding: 8px; border-radius: 14px; background: #fff; }}
+  .qr-frame img {{ border-radius: 6px; }}
+  .qr-caption {{ color: var(--sub); }}
+  .guide-section {{ color: #d7dee5; }}
+  .footer {{ margin-top: 20px; color: #687481; }}
+  .footer b {{ color: var(--accent); background: none; }}
+  .toast {{ border-radius: 10px; }}
+  @media (max-width: 420px) {{
+    body {{ padding: 12px 10px; align-items: flex-start; }}
+    .card {{ padding: 22px 17px 18px; border-radius: 18px; }}
+    .ring-wrap {{ width: 130px; height: 130px; }}
+  }}
+  @media (prefers-reduced-motion: reduce) {{
+    *, *::before, *::after {{ animation-duration: .01ms !important; transition-duration: .01ms !important; }}
+  }}
+
 </style>
 </head>
 <body>
