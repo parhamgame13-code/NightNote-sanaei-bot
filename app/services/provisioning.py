@@ -224,7 +224,15 @@ def display_name_for(remark: str, panel_name: str = "") -> str:
     """نام تمیزِ نهایی که در کانفیگ‌های تولیدی نمایش داده می‌شود:
     برند + اسم پنل (همونی که در مدیریت پنل‌ها ست شده) + اسم سرویس/کاربر —
     بدون آیدی تلگرام یا کد رندوم اضافه."""
-    parts = [p.strip() for p in (settings.SUB_BRAND_NAME, panel_name, remark) if p and p.strip()]
+    parts: list[str] = []
+    seen: set[str] = set()
+    for raw in (settings.SUB_BRAND_NAME, panel_name, remark):
+        part = raw.strip() if raw else ""
+        # برند و اسم پنل ممکن است یکی باشند (مثلاً هر دو NightNote)؛
+        # قسمت تکراری بدون حساسیت به بزرگی حروف حذف می‌شود.
+        if part and part.casefold() not in seen:
+            seen.add(part.casefold())
+            parts.append(part)
     return "-".join(parts) if parts else "config"
 
 
