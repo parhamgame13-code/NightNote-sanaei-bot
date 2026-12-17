@@ -448,8 +448,8 @@ def _decode_b64_header(value):
 def test_sub_announce_default_with_name(monkeypatch):
     h = _sub_headers(monkeypatch)
     announce = _decode_b64_header(h["announce"])
-    assert "هر روز لینک اشتراک" in announce
-    assert "پشتیبانی اطلاع بدید" in announce
+    assert "به NightNote خوش اومدی" in announce
+    assert "اشتراک رو آپدیت کن" in announce
     assert announce.endswith("نام اشتراک شما: Parhambld")
     assert _decode_b64_header(h["Profile-Title"]) == "NightNote-Parhambld"
     assert h["profile-web-page-url"] == \
@@ -476,3 +476,50 @@ def test_sub_headers_placeholder_support_and_no_token(monkeypatch):
 def test_sub_title_brand_not_duplicated(monkeypatch):
     h = _sub_headers(monkeypatch, disp_name="NightNote-Parhambld")
     assert _decode_b64_header(h["Profile-Title"]) == "NightNote-Parhambld"
+
+
+# ── کانفیگ اطلاعاتی اول ساب ──────────────────────────────────────────
+def test_info_config_unlimited_remarks():
+    from app.webserver.server import build_info_config
+    exp = dt.datetime.now(dt.UTC) + dt.timedelta(days=89, hours=12)
+    line = build_info_config(
+        disp_name="Parhambld",
+        traffic={"up": 1024 ** 3, "down": 2 * 1024 ** 3, "total": 0},
+        total_gb=0, expire_at=exp)
+    cfg = json.loads(line)
+    assert cfg["remarks"] == "Parhambld ❪∞❫-❪90Day❫"
+    assert cfg["outbounds"][0]["protocol"] == "socks"
+    assert cfg["inbounds"][0]["port"] == 10808
+
+
+def test_info_config_volume_remaining():
+    from app.webserver.server import build_info_config
+    exp = dt.datetime.now(dt.UTC) + dt.timedelta(days=9, hours=1)
+    line = build_info_config(
+        disp_name="Ali",
+        traffic={"up": int(1.5 * 1024 ** 3), "down": int(5.28 * 1024 ** 3),
+                 "total": 10 * 1024 ** 3},
+        total_gb=10, expire_at=exp)
+    assert json.loads(line)["remarks"] == "Ali ❪3.22GB❫-❪10Day❫"
+    # بدون traffic: حجم سرویس، مصرف صفر
+    line = build_info_config(disp_name="Ali", traffic=None, total_gb=50,
+                             expire_at=exp)
+    assert json.loads(line)["remarks"] == "Ali ❪50.00GB❫-❪10Day❫"
+    # نه traffic نه حجم: بدون کانفیگ اطلاعاتی
+    assert build_info_config(disp_name="Ali", traffic=None, total_gb=0,
+                             expire_at=exp) is None
+
+
+def test_info_config_first_in_raw_not_in_clash(monkeypatch):
+    # شبیه‌سازی مسیر handle_sub برای فرمت خام و clash با همان توابع
+    from app.webserver.server import build_info_config
+    exp = dt.datetime.now(dt.UTC) + dt.timedelta(days=30)
+    info = build_info_config(disp_name="Ali", traffic={"up": 0, "down": 0,
+                             "total": 0}, total_gb=0, expire_at=exp)
+    lines = [info, VLESS]
+    body = base64.b64decode(base64.b64encode("\n".join(lines).encode())).decode()
+    first, second = body.splitlines()
+    assert json.loads(first)["remarks"].startswith("Ali ")
+    assert second == VLESS
+    clash = build_clash_yaml([VLESS], remark_prefix="Ali")
+    assert "❪" not in clash and "10808" not in clash

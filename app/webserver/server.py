@@ -30,7 +30,9 @@ import asyncio
 import base64
 import datetime as dt
 import hashlib
+import json
 import logging
+import math
 import re
 import time
 from collections import defaultdict, deque
@@ -148,6 +150,64 @@ def _security_headers(resp: web.Response, *, html: bool = False) -> web.Response
         resp.headers["Permissions-Policy"] = (
             "camera=(), microphone=(), geolocation=(), payment=()")
     return resp
+
+
+def build_info_config(*, disp_name: str, traffic: dict | None,
+                      total_gb: int, expire_at) -> str | None:
+    """کانفیگ اطلاعاتی اول ساب (JSON کامل Xray، فقط نمایشی): remarks آن
+    حجم و روزهای باقی‌مانده را داخل اپ نشان می‌دهد، مثل فروشنده‌های
+    حرفه‌ای. خروجی socks محلی است و کانفیگ واقعی کاربر را دست نمی‌زند.
+    اگر نه traffic پنل باشد نه حجم سرویس، None برمی‌گردد (بدون آیتم)."""
+    if traffic:
+        total = int(traffic.get("total") or 0)
+        if total <= 0 and total_gb:
+            total = int(total_gb) * 1024 ** 3
+        used = int(traffic.get("up") or 0) + int(traffic.get("down") or 0)
+        remaining = "∞" if total <= 0 else f"{max(total - used, 0) / 1024 ** 3:.2f}GB"
+    elif total_gb:
+        remaining = f"{float(total_gb):.2f}GB"
+    else:
+        return None
+    if expire_at:
+        exp_utc = expire_at if expire_at.tzinfo else expire_at.replace(tzinfo=dt.UTC)
+        days = max(math.ceil((exp_utc - dt.datetime.now(dt.UTC)).total_seconds() / 86400), 0)
+        days_text = f"{days}Day"
+    else:
+        days_text = "∞Day"
+    name = disp_name or "NightNote"
+    cfg = {
+        "dns": {"queryStrategy": "UseIP",
+                "servers": [{"address": "8.8.8.8", "skipFallback": False}],
+                "tag": "dns_out"},
+        "inbounds": [
+            {"listen": "127.0.0.1", "port": 10808, "protocol": "socks",
+             "settings": {"auth": "noauth", "udp": True, "userLevel": 8},
+             "sniffing": {"destOverride": ["http", "tls", "quic", "fakedns"],
+                          "enabled": True},
+             "tag": "mixed"},
+            {"listen": "127.0.0.1", "port": 10809, "protocol": "http",
+             "settings": {"userLevel": 8}, "tag": "http"},
+        ],
+        "log": {"loglevel": "warning"},
+        "outbounds": [
+            {"protocol": "socks",
+             "settings": {"servers": [{"address": "127.0.0.1", "port": 1080}]},
+             "tag": "proxy"},
+            {"protocol": "freedom", "settings": {"redirect": ""}, "tag": "direct"},
+            {"protocol": "blackhole",
+             "settings": {"response": {"type": "http"}}, "tag": "block"},
+        ],
+        "policy": {"levels": {"8": {"connIdle": 300, "downlinkOnly": 1,
+                                     "handshake": 4, "uplinkOnly": 1}},
+                   "system": {"statsOutboundDownlink": True,
+                              "statsOutboundUplink": True}},
+        "remarks": f"{name} ❪{remaining}❫-❪{days_text}❫",
+        "routing": {"domainStrategy": "AsIs",
+                    "rules": [{"network": "tcp,udp", "outboundTag": "proxy",
+                               "type": "field"}]},
+        "stats": {},
+    }
+    return json.dumps(cfg, ensure_ascii=False, separators=(",", ":"))
 
 
 def _apply_sub_headers(resp: web.Response, *, traffic: dict | None, total_gb: int,
@@ -357,7 +417,14 @@ async def handle_sub(request: web.Request) -> web.Response:
             resp = web.Response(text=_cap_body(body_text),
                                 content_type="application/json")
         else:
-            body_text = "\n".join(configs)
+            lines = list(configs)
+            if is_active and lines:
+                info = build_info_config(
+                    disp_name=disp_name, traffic=traffic,
+                    total_gb=total_gb, expire_at=expire_at)
+                if info:
+                    lines.insert(0, info)
+            body_text = "\n".join(lines)
             b64 = base64.b64encode(body_text.encode()).decode()
             resp = web.Response(text=_cap_body(b64), content_type="text/plain")
         _apply_sub_headers(resp, traffic=traffic, total_gb=total_gb,
