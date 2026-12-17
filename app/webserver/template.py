@@ -58,7 +58,7 @@ _UI_TEXT = {
         "total_usage": "مجموع مصرف", "remain_data": "حجم باقی‌مانده",
         "config_count": "تعداد کانفیگ‌ها", "expire_date": "تاریخ انقضا",
         "days_left": "روزهای باقی‌مانده", "scan_connect": "اسکن کن و مستقیم وصل شو",
-        "copy_link": "کپی لینک اشتراک", "download_direct": "دانلود مستقیم",
+        "copy_link": "کپی لینک اشتراک", "download_direct": "دانلود مستقیم", "copy_config": "کپی کانفیگ", "configs_list": "کانفیگ‌های شما", "remain_big": "حجم باقی‌مانده", "tagline": "اینترنت پرسرعت و پایدار، بدون قطعی ⚡️",
         "chart_title": "روند مصرف روزانه", "chart_empty": "هنوز داده‌ی کافی برای نمودار نیست",
         "import_title": "باز کردن مستقیم در اپ", "guide_title": "راهنمای اتصال",
         "guide_p1": "۱. یکی از اپ‌های زیر را نصب کنید.",
@@ -77,7 +77,7 @@ _UI_TEXT = {
         "total_usage": "Total usage", "remain_data": "Remaining data",
         "config_count": "Config count", "expire_date": "Expiry date",
         "days_left": "Days left", "scan_connect": "Scan to connect instantly",
-        "copy_link": "Copy subscription link", "download_direct": "Direct download",
+        "copy_link": "Copy subscription link", "download_direct": "Direct download", "copy_config": "Copy config", "configs_list": "Your configs", "remain_big": "Remaining data", "tagline": "Fast, stable internet with no dropouts ⚡️",
         "chart_title": "Daily usage trend", "chart_empty": "Not enough data yet for a chart",
         "import_title": "Open directly in app", "guide_title": "Connection guide",
         "guide_p1": "1. Install one of the apps below.",
@@ -175,7 +175,7 @@ def _build_import_buttons_html(sub_url: str, brand: str, ui: dict) -> str:
 
 def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
                      expire_at: dt.datetime | None, traffic: dict | None,
-                     configs_count: int, lang: str = "fa",
+                     configs_count: int, lang: str = "fa", configs: list[str] | None = None,
                      history: list[dict] | None = None,
                      brand_color_hex: str | None = None) -> str:
     if lang not in _UI_TEXT:
@@ -258,6 +258,28 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
     inactive_notice_html = ("" if is_active else
         f'<div class="inactive-notice">{escape(ui["inactive_notice"])}</div>')
 
+    # لیست کانفیگ‌ها با دکمه کپی تکی (فقط سرویس فعال؛ نام از fragment لینک)
+    configs_html = ""
+    if is_active and configs:
+        from urllib.parse import unquote, urlsplit
+        rows = []
+        for idx, cfg in enumerate(configs):
+            frag = unquote(urlsplit(cfg).fragment or "")
+            name = escape(frag) if frag else f"{'کانفیگ' if is_rtl else 'Config'} {idx + 1}"
+            proto = escape(cfg.split("://", 1)[0].upper()) if "://" in cfg else ""
+            rows.append(
+                f'<div class="config-row"><div class="config-meta">'
+                f'<span class="config-name">{name}</span>'
+                f'<span class="config-proto">{proto}</span></div>'
+                f'<button class="config-copy" onclick="copyConfig({idx})">'
+                f'{_ICON_COPY}<span>{ui["copy_config"]}</span></button></div>'
+            )
+        configs_html = (
+            f'<div class="configs-section"><div class="section-title">{ui["configs_list"]}</div>'
+            f'{"".join(rows)}</div>'
+        )
+    configs_js = json.dumps(configs or []).replace("<", "\\u003c")
+
     dir_attr = "rtl" if is_rtl else "ltr"
 
     return f"""<!DOCTYPE html>
@@ -270,20 +292,20 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
 <link href="https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/Vazirmatn-font-face.css" rel="stylesheet">
 <style>
   :root {{
-    --glass-bg: rgba(255,255,255,0.6);
-    --glass-border: rgba(255,255,255,0.6);
-    --glass-hi: rgba(255,255,255,0.9);
-    --text: #0f172a;
-    --sub: #64748b;
+    --glass-bg: rgba(17,19,34,0.72);
+    --glass-border: rgba(148,140,255,0.16);
+    --glass-hi: rgba(255,255,255,0.14);
+    --text: #f4f5fb;
+    --sub: #9aa3c0;
     --accent: {accent};
     --accent2: {accent2};
-    --bg1: #eef2ff;
-    --bg2: #dbeafe;
-    --bg3: #fae8ff;
-    --chip-bg: rgba(255,255,255,0.55);
-    --chip-border: rgba(15,23,42,0.06);
-    --shadow: 0 24px 70px -12px rgba(80,80,160,0.28);
-    --track: rgba(100,116,139,0.16);
+    --bg1: #05060f;
+    --bg2: #141b3d;
+    --bg3: #2a1145;
+    --chip-bg: rgba(255,255,255,0.045);
+    --chip-border: rgba(148,140,255,0.12);
+    --shadow: 0 30px 80px -18px rgba(0,0,0,0.75);
+    --track: rgba(148,163,184,0.18);
   }}
   @media (prefers-color-scheme: dark) {{
     :root {{
@@ -521,6 +543,24 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
     .ring-wrap {{ width: 132px; height: 132px; }}
     .import-grid {{ grid-template-columns: 1fr; }}
   }}
+
+  .tagline {{ text-align: center; font-size: 12.5px; color: var(--sub); margin: -4px 0 14px; }}
+  .hero-stats {{ display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }}
+  .hero-stat {{ background: linear-gradient(150deg, rgba(99,102,241,0.16), rgba(6,182,212,0.08)); border: 1px solid var(--chip-border); border-radius: 16px; padding: 13px 12px; text-align: center; }}
+  .hero-stat .v {{ font-size: 17px; font-weight: 800; }}
+  .hero-stat .l {{ font-size: 11px; color: var(--sub); margin-top: 3px; }}
+  .progress-wrap {{ margin: 2px 0 16px; }}
+  .progress-track {{ height: 10px; border-radius: 999px; background: var(--track); overflow: hidden; }}
+  .progress-fill {{ height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--accent2)); transition: width 0.8s cubic-bezier(.3,.8,.4,1); }}
+  .progress-labels {{ display: flex; justify-content: space-between; font-size: 11px; color: var(--sub); margin-top: 6px; }}
+  .configs-section {{ margin-bottom: 16px; }}
+  .config-row {{ display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--chip-bg); border: 1px solid var(--chip-border); border-radius: 14px; padding: 11px 12px; margin-bottom: 8px; }}
+  .config-meta {{ display: flex; flex-direction: column; gap: 2px; min-width: 0; }}
+  .config-name {{ font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+  .config-proto {{ font-size: 10.5px; color: var(--sub); letter-spacing: 0.4px; }}
+  .config-copy {{ display: inline-flex; align-items: center; gap: 6px; flex: none; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--chip-border); background: linear-gradient(90deg, var(--accent), var(--accent2)); color: #fff; font-family: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }}
+  .config-copy svg {{ width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }}
+  .config-copy:active {{ transform: scale(0.95); }}
 </style>
 </head>
 <body>
@@ -531,6 +571,7 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
       <div class="brand-mark">{_ICON_SHIELD}</div>
       <h1>{safe_brand}</h1>
     </div>
+    <div class="tagline">{ui['tagline']}</div>
     <div class="badge-wrap">
       <span class="badge"><span class="dot"></span>{status_text}</span>
     </div>
@@ -561,6 +602,14 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
         </div>
       </div>
       <div class="usage-label"><b>{used_gb}</b> {ui['used_of']} <b>{total_str}</b> {ui['used_suffix']}</div>
+      <div class="progress-wrap">
+        <div class="progress-track"><div class="progress-fill" style="width:{100 if is_unlimited else used_pct}%"></div></div>
+        <div class="progress-labels"><span>{used_gb}</span><span>{remain_str} {ui['remain_big']}</span></div>
+      </div>
+      <div class="hero-stats">
+        <div class="hero-stat"><div class="v">{days_left_str}</div><div class="l">{ui['days_left']}</div></div>
+        <div class="hero-stat"><div class="v">{_fmt_date(expire_at)}</div><div class="l">{ui['expire_date']}</div></div>
+      </div>
 
       <div class="stat-grid">
         <div class="stat-card">
@@ -599,6 +648,7 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
         <div class="qr-caption">{ui['scan_connect']}</div>
       </div>
 
+      {configs_html}
       {import_buttons_html}
 
       {f'<button class="btn" id="copyBtn" onclick="copyLink()">{_ICON_COPY}{ui["copy_link"]}</button>' if is_active else ""}
@@ -632,6 +682,22 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
       document.getElementById('toastText').textContent = msg;
       t.classList.add('show');
       setTimeout(function() {{ t.classList.remove('show'); }}, 1800);
+    }}
+    var CONFIGS = {configs_js};
+    function copyConfig(i) {{
+      var text = CONFIGS[i] || '';
+      function done(ok) {{ showToast(ok ? {json.dumps(ui['copied'], ensure_ascii=False)} : {json.dumps(ui['copy_failed'], ensure_ascii=False)}); }}
+      if (navigator.clipboard && window.isSecureContext) {{
+        navigator.clipboard.writeText(text).then(function() {{ done(true); }}).catch(function() {{ done(false); }});
+      }} else {{
+        try {{
+          var ta = document.createElement('textarea');
+          ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+          document.body.appendChild(ta); ta.select();
+          var ok = document.execCommand('copy');
+          document.body.removeChild(ta); done(ok);
+        }} catch (e) {{ done(false); }}
+      }}
     }}
     function copyLink() {{
       var text = {json.dumps(sub_url)};

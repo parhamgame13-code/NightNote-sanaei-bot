@@ -372,6 +372,7 @@ async def handle_sub(request: web.Request) -> web.Response:
         expire_at=expire_at,
         traffic=traffic,
         configs_count=len(configs),
+        configs=configs if is_active else [],
         lang=(user_lang or settings.DEFAULT_LANG or "fa"),
         history=history,
         brand_color_hex=brand_color,
