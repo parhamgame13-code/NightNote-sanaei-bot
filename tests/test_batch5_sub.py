@@ -418,3 +418,61 @@ def test_active_sub_still_serves_configs_and_backups(monkeypatch):
     assert "data:image" in results[2][2]
     assert "Content-Security-Policy" in results[2][1]
     assert results[2][1].get("Referrer-Policy") == "no-referrer"
+
+
+# ── هدرهای اطلاعیه ساب (announce / support / web page / title) ────────
+def _sub_headers(monkeypatch, *, disp_name="Parhambld", token="tok123",
+                 stored=None, public_base="https://media.example.com:8443"):
+    from aiohttp import web
+
+    from app.services import settings_store
+    from app.webserver import server
+
+    stored = stored or {}
+    monkeypatch.setattr(settings_store, "get_setting",
+                        lambda key, default="": stored.get(key, default))
+    monkeypatch.setattr(server.settings, "PUBLIC_BASE_URL", public_base)
+    monkeypatch.setattr(server.settings, "SUB_BRAND_NAME", "NightNote")
+    resp = web.Response(text="x")
+    server._apply_sub_headers(
+        resp, traffic={"up": 10, "down": 20, "total": 0}, total_gb=0,
+        expire_at=None, disp_name=disp_name, token=token)
+    return resp.headers
+
+
+def _decode_b64_header(value):
+    assert value.startswith("base64:")
+    return base64.b64decode(value[len("base64:"):]).decode()
+
+
+def test_sub_announce_default_with_name(monkeypatch):
+    h = _sub_headers(monkeypatch)
+    announce = _decode_b64_header(h["announce"])
+    assert "هر روز لینک اشتراک" in announce
+    assert "پشتیبانی اطلاع بدید" in announce
+    assert announce.endswith("نام اشتراک شما: Parhambld")
+    assert _decode_b64_header(h["Profile-Title"]) == "NightNote-Parhambld"
+    assert h["profile-web-page-url"] == \
+        "https://media.example.com:8443/sub/tok123"
+    assert "support-url" not in h  # placeholder/تنظیم‌نشده
+
+
+def test_sub_announce_custom_and_support(monkeypatch):
+    h = _sub_headers(monkeypatch, stored={
+        "sub_announce": "اشتراک {name} فعال است",
+        "support_username": "@NightNoteSupport",
+    })
+    assert _decode_b64_header(h["announce"]) == "اشتراک Parhambld فعال است"
+    assert h["support-url"] == "https://t.me/NightNoteSupport"
+
+
+def test_sub_headers_placeholder_support_and_no_token(monkeypatch):
+    h = _sub_headers(monkeypatch, token="",
+                     stored={"support_username": "YourSupport"})
+    assert "support-url" not in h
+    assert "profile-web-page-url" not in h
+
+
+def test_sub_title_brand_not_duplicated(monkeypatch):
+    h = _sub_headers(monkeypatch, disp_name="NightNote-Parhambld")
+    assert _decode_b64_header(h["Profile-Title"]) == "NightNote-Parhambld"

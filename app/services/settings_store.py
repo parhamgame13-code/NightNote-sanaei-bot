@@ -39,7 +39,19 @@ LABELS = {
     "clean_ip_count": "🌐 تعداد کانفیگ اضافه در هر ساب",
     "clean_ip_healthcheck": "🩺 بررسی خودکار سلامت کانفیگ‌ها؟",
     "brand_color_hex": "🎨 رنگ برند صفحه‌ی ساب",
+    "sub_announce": "📣 متن اطلاعیه‌ی ساب (داخل اپ کاربر)",
 }
+
+# متن اطلاعیه‌ای که اپ‌های VPN (Happ و مشابه) بالای لیست کانفیگ‌ها نشان
+# می‌دهند؛ از پنل ادمین قابل تغییر است و خالی‌کردنش همین پیش‌فرض را برمی‌گرداند.
+# اگر متن ادمین شامل {name} باشد نام اشتراک همان‌جا می‌نشیند، وگرنه در انتها
+# به‌صورت «نام اشتراک شما: ...» اضافه می‌شود.
+DEFAULT_SUB_ANNOUNCE = (
+    "برای بهبود و عملکرد و پایداری بهتر است هر روز لینک اشتراک خودتون رو "
+    "آپدیت کنید.\n"
+    "اگر کانفیگ‌ها براتون متصل نشدن، با آپدیت کردن مجدداً متصل میشن.\n"
+    "اگر باز هم وصل نشد به پشتیبانی اطلاع بدید."
+)
 
 _NUMERIC_DEFAULTS = {
     "referral_welcome_gb": "1",
@@ -68,7 +80,8 @@ SETTINGS_GROUPS = {
                                             "notify_days_before"]),
     "appearance": ("🎨 ظاهر و ساب", ["clean_ip_count",
                                      "clean_ip_healthcheck",
-                                     "brand_color_hex"]),
+                                     "brand_color_hex",
+                                     "sub_announce"]),
 }
 
 _BOOL_KEYS = {"free_trial_enabled", "clean_ip_healthcheck"}
@@ -95,6 +108,8 @@ def get_biz(key: str) -> str:
     env_attr = _ENV_FALLBACK.get(key)
     if env_attr:
         return str(getattr(settings, env_attr, "") or "")
+    if key == "sub_announce":
+        return DEFAULT_SUB_ANNOUNCE
     return _NUMERIC_DEFAULTS.get(key, "")
 
 
@@ -197,3 +212,9 @@ def brand_color_hex() -> str:
     بنفش/آبی قبلی برگردانده می‌شود (رفتار قبل از افزودن این تنظیم)."""
     val = get_biz("brand_color_hex").strip()
     return val or "#6366f1"
+
+
+def sub_announce() -> str:
+    """متن اطلاعیه‌ی ساب برای هدر announce (پیش‌فرض فارسی اگر ادمین
+    چیزی تنظیم نکرده باشد)."""
+    return get_biz("sub_announce").strip() or DEFAULT_SUB_ANNOUNCE

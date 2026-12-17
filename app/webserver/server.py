@@ -151,11 +151,13 @@ def _security_headers(resp: web.Response, *, html: bool = False) -> web.Response
 
 
 def _apply_sub_headers(resp: web.Response, *, traffic: dict | None, total_gb: int,
-                        expire_at, disp_name: str) -> None:
+                        expire_at, disp_name: str, token: str = "") -> None:
     """هدرهای استاندارد ساب (خوانده‌شده توسط اکثر اپ‌های v2ray/Clash/sing-box):
-    Subscription-Userinfo، Profile-Update-Interval و Profile-Title. اگر
-    traffic لحظه‌ای در دسترس نبود، Subscription-Userinfo کلاً اضافه
-    نمی‌شود (بهتر از نمایش عدد غلط/صفر داخل اپ کاربر است)."""
+    Subscription-Userinfo، Profile-Update-Interval، Profile-Title و
+    هدرهای اطلاعیه/پشتیبانی به سبک فروشنده‌های حرفه‌ای (announce،
+    profile-web-page-url، support-url). اگر traffic لحظه‌ای در دسترس
+    نبود، Subscription-Userinfo کلاً اضافه نمی‌شود (بهتر از نمایش عدد
+    غلط/صفر داخل اپ کاربر است)."""
     if traffic:
         up = int(traffic.get("up") or 0)
         down = int(traffic.get("down") or 0)
@@ -167,9 +169,35 @@ def _apply_sub_headers(resp: web.Response, *, traffic: dict | None, total_gb: in
             parts.append(f"expire={int(exp_utc.timestamp())}")
         resp.headers["Subscription-Userinfo"] = "; ".join(parts)
     resp.headers["Profile-Update-Interval"] = "12"
-    if disp_name:
-        title_b64 = base64.b64encode(disp_name.encode()).decode()
+    brand = (settings.SUB_BRAND_NAME or "NightNote").strip()
+    if disp_name and brand.lower() not in disp_name.lower():
+        title = f"{brand}-{disp_name}"
+    else:
+        title = disp_name or brand
+    if title:
+        title_b64 = base64.b64encode(title.encode()).decode()
         resp.headers["Profile-Title"] = f"base64:{title_b64}"
+    # اطلاعیه‌ی بالای لیست کانفیگ‌ها در اپ (Happ/v2ray): متن فارسی
+    # base64 با پیشوند base64: — قابل‌ویرایش از پنل ادمین (sub_announce).
+    try:
+        from app.services.settings_store import get_biz, sub_announce
+        announce = sub_announce()[:1000]
+        if "{name}" in announce:
+            announce = announce.replace("{name}", disp_name or "")
+        elif disp_name:
+            announce = f"{announce}\n\nنام اشتراک شما: {disp_name}"
+        if announce.strip():
+            resp.headers["announce"] = (
+                "base64:" + base64.b64encode(announce.encode()).decode())
+        support = (get_biz("support_username") or "").strip().lstrip("@")
+        if (support and support.lower() != "yoursupport"
+                and re.fullmatch(r"[A-Za-z0-9_]{5,32}", support)):
+            resp.headers["support-url"] = f"https://t.me/{support}"
+    except Exception:
+        log.warning("sub announce/support headers failed", exc_info=True)
+    if settings.PUBLIC_BASE_URL and token:
+        resp.headers["profile-web-page-url"] = (
+            f"{settings.PUBLIC_BASE_URL}/sub/{token}")
 
 
 def effective_service_status(status: str, expire_at, traffic: dict | None) -> str:
@@ -333,7 +361,8 @@ async def handle_sub(request: web.Request) -> web.Response:
             b64 = base64.b64encode(body_text.encode()).decode()
             resp = web.Response(text=_cap_body(b64), content_type="text/plain")
         _apply_sub_headers(resp, traffic=traffic, total_gb=total_gb,
-                            expire_at=expire_at, disp_name=disp_name)
+                            expire_at=expire_at, disp_name=disp_name,
+                            token=token)
         return _security_headers(resp)
 
     # مرورگر معمولی → صفحه‌ی HTML (برای سرویس غیرفعال: فقط اطلاعیه‌ی

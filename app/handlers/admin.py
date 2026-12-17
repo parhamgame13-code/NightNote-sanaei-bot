@@ -4179,7 +4179,11 @@ async def setbiz_start(call: CallbackQuery, state: FSMContext):
     await state.set_state(AdminStates.set_biz)
     await state.update_data(biz_key=key, ui_msg_id=call.message.message_id)
     extra = ""
-    if key == "force_channels":
+    if key == "sub_announce":
+        extra = ("\n(متنی که بالای لیست کانفیگ‌ها داخل اپ کاربر دیده می‌شود. "
+                 "اگر {name} بنویسید نام اشتراک همان‌جا می‌نشیند، وگرنه در "
+                 "انتها اضافه می‌شود. خالی‌کردن با - متن پیش‌فرض را برمی‌گرداند.)")
+    elif key == "force_channels":
         extra = "\n(چند کانال را با کاما جدا کنید، بدون @ — مثال: ch1,ch2)"
     elif key == "receipt_channel_id":
         extra = ("\n(آیدی عددی کانال یا گروه — برای کانال/سوپرگروه حتماً باید با "
