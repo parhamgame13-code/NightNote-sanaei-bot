@@ -60,3 +60,34 @@ def test_xss_escaped():
     assert "<script>alert(1)</script>" not in html
     assert "<img src=x" not in html
     assert "&lt;script&gt;" in html
+
+
+def test_theme_switcher_with_five_themes():
+    html = _page()
+    # پیش‌فرض «شب» و هر پنج تم در CSS تعریف شده‌اند
+    assert 'data-theme="night"' in html
+    for theme in ("glass", "violet", "light", "neon"):
+        assert f'html[data-theme="{theme}"]' in html
+        assert f"data-theme-choice=\"{theme}\"" in html
+        assert f"setTheme('{theme}')" in html
+    assert 'data-theme-choice="night"' in html
+    # اسم فارسی تم‌ها روی سوئیچر
+    for name in ("شب", "شیشه‌ای", "بنفش", "روشن", "نئون"):
+        assert name in html
+    # انتخاب در localStorage ذخیره و قبل از رندر (قبل از <style>) اعمال می‌شود
+    assert "nightnote-sub-theme" in html
+    assert html.index("nightnote-sub-theme") < html.index("<style>")
+    assert "localStorage.setItem('nightnote-sub-theme'" in html
+    # ویژگی‌های شاخص هر تم
+    assert "--card-blur: blur(22px)" in html  # شیشه‌ای لیکوئید
+    assert "--accent: #a78bfa" in html            # بنفش شبانه
+    assert "--glass-bg: #ffffff" in html          # روشن
+    assert "--accent: #2bff88" in html            # نئون
+
+
+def test_brand_color_only_applies_to_night_theme():
+    html = _page(brand_color_hex="#ff8800")
+    assert "--accent: #ff8800" in html  # تم شب از رنگ برند ادمین می‌گیرد
+    # بقیه تم‌ها پالت خودشان را دارند و رنگ برند را override می‌کنند
+    glass = html.split('html[data-theme="glass"]', 1)[1]
+    assert "--accent: #38bdf8" in glass

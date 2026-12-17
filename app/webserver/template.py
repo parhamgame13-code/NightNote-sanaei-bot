@@ -68,6 +68,8 @@ _UI_TEXT = {
         "status_active": "فعال", "status_expired": "منقضی‌شده",
         "status_deleted": "حذف‌شده", "status_disabled": "غیرفعال",
         "status_quota": "حجم تمام شده",
+        "theme_label": "تم", "theme_night": "شب", "theme_glass": "شیشه‌ای",
+        "theme_violet": "بنفش", "theme_light": "روشن", "theme_neon": "نئون",
         "inactive_notice": "این اشتراک در حال حاضر فعال نیست و کانفیگی برای اتصال ندارد. برای تمدید یا فعال‌سازی با پشتیبانی در تماس باشید.",
     },
     "en": {
@@ -87,6 +89,8 @@ _UI_TEXT = {
         "status_active": "Active", "status_expired": "Expired",
         "status_deleted": "Deleted", "status_disabled": "Disabled",
         "status_quota": "Quota exhausted",
+        "theme_label": "Theme", "theme_night": "Night", "theme_glass": "Glass",
+        "theme_violet": "Violet", "theme_light": "Light", "theme_neon": "Neon",
         "inactive_notice": "This subscription is not currently active and has no configs to connect with. Please contact support to renew or reactivate.",
     },
 }
@@ -145,8 +149,8 @@ def _build_chart_svg(history: list[dict], accent: str, accent2: str, sub_color: 
     return f'''<svg viewBox="0 0 {width} {height}" class="chart-svg">
   <defs>
     <linearGradient id="chartGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="{accent}"/>
-      <stop offset="100%" stop-color="{accent2}"/>
+      <stop offset="0%" stop-color="var(--accent)"/>
+      <stop offset="100%" stop-color="var(--accent2)"/>
     </linearGradient>
   </defs>
   <line x1="0" y1="{baseline_y}" x2="{width}" y2="{baseline_y}" stroke="{sub_color}" stroke-opacity="0.25" stroke-width="1"/>
@@ -283,10 +287,20 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
     dir_attr = "rtl" if is_rtl else "ltr"
 
     return f"""<!DOCTYPE html>
-<html lang="{lang}" dir="{dir_attr}">
+<html lang="{lang}" dir="{dir_attr}" data-theme="night">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<script>
+  (function() {{
+    try {{
+      var saved = window.localStorage.getItem('nightnote-sub-theme');
+      if (['night', 'glass', 'violet', 'light', 'neon'].indexOf(saved) !== -1) {{
+        document.documentElement.setAttribute('data-theme', saved);
+      }}
+    }} catch (e) {{}}
+  }})();
+</script>
 <title>{safe_brand} — {ui['sub_title']}</title>
 <link rel="preconnect" href="https://cdn.jsdelivr.net">
 <link href="https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/Vazirmatn-font-face.css" rel="stylesheet">
@@ -568,62 +582,73 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
     --text: #edf1f5; --sub: #98a3af; --bg1: #090c10; --bg2: #090c10; --bg3: #090c10;
     --chip-bg: #171d24; --chip-border: #29313a; --shadow: 0 24px 70px rgba(0,0,0,0.42);
     --track: #29313a;
+    --page-bg: #090c10; --on-accent: #10151b;
+    --tab-bg: #0c1015; --tab-border: #252d36; --tab-text: #8d99a6;
+    --section: #c1cbd4; --guide: #d7dee5; --footer: #687481;
+    --preferred-bg: rgba(154,175,194,.08); --card-radius: 22px;
+    --card-blur: none; --orb-display: none; --orb-opacity: .35;
+    --orb-a: var(--accent); --orb-b: var(--accent2);
+    --btn-bg: var(--accent); --btn-shadow: none;
+    --badge-bg: rgba(34,197,94,.08); --badge-border: rgba(34,197,94,.18);
   }}
-  body {{ background: #090c10; padding: 32px 16px; }}
-  .orb {{ display: none; }}
+  body {{ background: var(--page-bg); padding: 32px 16px; transition: background .35s ease, color .35s ease; }}
+  .orb {{ display: var(--orb-display); opacity: var(--orb-opacity); }}
+  .orb.a {{ background: var(--orb-a); }}
+  .orb.b {{ background: var(--orb-b); }}
   .card {{
-    max-width: 460px; padding: 28px 25px 22px; background: #11151a;
-    border: 1px solid #29313a; border-radius: 22px;
-    box-shadow: 0 24px 70px rgba(0,0,0,0.42);
-    backdrop-filter: none; -webkit-backdrop-filter: none;
+    max-width: 460px; padding: 28px 25px 22px; background: var(--glass-bg);
+    border: 1px solid var(--glass-border); border-radius: var(--card-radius);
+    box-shadow: var(--shadow);
+    backdrop-filter: var(--card-blur); -webkit-backdrop-filter: var(--card-blur);
+    transition: background .35s ease, border-color .35s ease, box-shadow .35s ease;
   }}
   .card::before {{ display: none; }}
   .brand-row {{ justify-content: flex-start; margin-bottom: 8px; }}
   .brand-mark {{ width: 34px; height: 34px; border-radius: 10px; background: var(--accent); box-shadow: none; }}
-  .brand-mark svg {{ stroke: #10151b; }}
+  .brand-mark svg {{ stroke: var(--on-accent); }}
   h1 {{ text-align: start; font-size: 20px; letter-spacing: 0; }}
   .tagline {{ text-align: start; margin: 0 0 17px; font-size: 12px; }}
   .badge-wrap {{ justify-content: flex-start; margin-bottom: 18px; }}
-  .badge {{ padding: 5px 11px; border-radius: 8px; background: rgba(34,197,94,.08); border: 1px solid rgba(34,197,94,.18); font-size: 11.5px; }}
+  .badge {{ padding: 5px 11px; border-radius: 8px; background: var(--badge-bg); border: 1px solid var(--badge-border); font-size: 11.5px; }}
   .dot {{ width: 6px; height: 6px; }}
-  .tab-nav {{ gap: 3px; padding: 4px; margin-bottom: 20px; border-radius: 12px; background: #0c1015; border: 1px solid #252d36; }}
-  .tab-btn {{ min-height: 39px; border-radius: 9px; font-size: 12px; color: #8d99a6; }}
-  .tab-btn.active {{ color: #10151b; background: var(--accent); box-shadow: none; }}
-  .tab-btn.active svg {{ stroke: #10151b; }}
+  .tab-nav {{ gap: 3px; padding: 4px; margin-bottom: 20px; border-radius: 12px; background: var(--tab-bg); border: 1px solid var(--tab-border); }}
+  .tab-btn {{ min-height: 39px; border-radius: 9px; font-size: 12px; color: var(--tab-text); }}
+  .tab-btn.active {{ color: var(--on-accent); background: var(--btn-bg); box-shadow: var(--btn-shadow); }}
+  .tab-btn.active svg {{ stroke: var(--on-accent); }}
   .ring-section {{ margin: 2px 0 4px; }}
   .ring-wrap {{ width: 138px; height: 138px; }}
-  .ring-track {{ stroke: #28313a; }}
+  .ring-track {{ stroke: var(--track); }}
   .ring-fill {{ stroke: var(--accent); }}
   .ring-pct {{ font-size: 27px; }}
   .usage-label {{ margin: 8px 0 18px; font-size: 12px; }}
-  .progress-track {{ height: 7px; background: #29313a; }}
+  .progress-track {{ height: 7px; background: var(--track); }}
   .progress-fill {{ background: var(--accent); }}
   .progress-labels {{ font-size: 10.5px; }}
   .hero-stats {{ gap: 8px; margin-bottom: 10px; }}
-  .hero-stat {{ padding: 13px 11px; text-align: start; background: #171d24; border: 1px solid #29313a; border-radius: 13px; }}
+  .hero-stat {{ padding: 13px 11px; text-align: start; background: var(--chip-bg); border: 1px solid var(--chip-border); border-radius: 13px; }}
   .hero-stat .v {{ font-size: 15px; }}
   .hero-stat .l {{ font-size: 10.5px; }}
   .stat-grid {{ gap: 8px; }}
-  .stat-card {{ background: #171d24; border: 1px solid #29313a; border-radius: 13px; }}
+  .stat-card {{ background: var(--chip-bg); border: 1px solid var(--chip-border); border-radius: 13px; }}
   .stat-icon.up, .stat-icon.down {{ color: var(--accent); }}
-  .chart-section.chart-empty, .info, .config-row, .import-btn {{ background: #171d24; border: 1px solid #29313a; border-radius: 12px; }}
-  .section-title {{ color: #c1cbd4; font-size: 12px; }}
-  .info summary {{ color: #c1cbd4; }}
-  .info[open] summary {{ border-bottom-color: #29313a; }}
-  .row {{ border-bottom-color: #29313a; }}
+  .chart-section.chart-empty, .info, .config-row, .import-btn {{ background: var(--chip-bg); border: 1px solid var(--chip-border); border-radius: 12px; }}
+  .section-title {{ color: var(--section); font-size: 12px; }}
+  .info summary {{ color: var(--section); }}
+  .info[open] summary {{ border-bottom-color: var(--chip-border); }}
+  .row {{ border-bottom-color: var(--chip-border); }}
   .import-grid {{ gap: 7px; }}
   .import-btn {{ min-height: 43px; font-size: 12px; transition: border-color .15s ease, background .15s ease; }}
   .import-btn svg {{ stroke: var(--accent); }}
-  .import-btn.preferred {{ order: -1; border-color: var(--accent); background: rgba(154,175,194,.08); }}
-  .btn {{ border-radius: 11px; background: var(--accent); color: #10151b; box-shadow: none; font-size: 13.5px; }}
-  .btn.secondary {{ background: #171d24; color: var(--text); border: 1px solid #29313a; }}
+  .import-btn.preferred {{ order: -1; border-color: var(--accent); background: var(--preferred-bg); }}
+  .btn {{ border-radius: 11px; background: var(--btn-bg); color: var(--on-accent); box-shadow: var(--btn-shadow); font-size: 13.5px; }}
+  .btn.secondary {{ background: var(--chip-bg); color: var(--text); border: 1px solid var(--chip-border); }}
   .config-row {{ padding: 12px; }}
-  .config-copy {{ border-radius: 9px; border: 0; background: var(--accent); color: #10151b; }}
+  .config-copy {{ border-radius: 9px; border: 0; background: var(--btn-bg); color: var(--on-accent); }}
   .qr-frame {{ padding: 8px; border-radius: 14px; background: #fff; }}
   .qr-frame img {{ border-radius: 6px; }}
   .qr-caption {{ color: var(--sub); }}
-  .guide-section {{ color: #d7dee5; }}
-  .footer {{ margin-top: 20px; color: #687481; }}
+  .guide-section {{ color: var(--guide); }}
+  .footer {{ margin-top: 20px; color: var(--footer); }}
   .footer b {{ color: var(--accent); background: none; }}
   .toast {{ border-radius: 10px; }}
   @media (max-width: 420px) {{
@@ -634,6 +659,123 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
   @media (prefers-reduced-motion: reduce) {{
     *, *::before, *::after {{ animation-duration: .01ms !important; transition-duration: .01ms !important; }}
   }}
+
+  /* ── تم‌های قابل انتخاب ─────────────────────────────────────────── */
+  .theme-switch {{ display: flex; align-items: center; gap: 6px; margin: 0 0 14px; }}
+  .theme-switch .theme-label {{ font-size: 11px; font-weight: 700; color: var(--sub); flex: none; }}
+  .theme-btn {{
+    flex: 1; min-height: 32px; padding: 6px 2px; border-radius: 999px;
+    background: var(--chip-bg); border: 1px solid var(--chip-border);
+    color: var(--sub); font-family: inherit; font-size: 11px; font-weight: 700;
+    cursor: pointer; white-space: nowrap;
+    transition: background .2s ease, color .2s ease, border-color .2s ease;
+  }}
+  .theme-btn.active {{ background: var(--btn-bg); border-color: transparent; color: var(--on-accent); box-shadow: var(--btn-shadow); }}
+  .theme-btn:active {{ transform: scale(.96); }}
+
+  /* شیشه‌ای / لیکوئید: glassmorphism کامل */
+  html[data-theme="glass"] {{
+    --accent: #38bdf8; --accent2: #e879f9; --on-accent: #ffffff;
+    --text: #ffffff; --sub: rgba(255,255,255,.80);
+    --glass-bg: rgba(255,255,255,.14); --glass-border: rgba(255,255,255,.38);
+    --glass-hi: rgba(255,255,255,.55);
+    --chip-bg: rgba(255,255,255,.16); --chip-border: rgba(255,255,255,.28);
+    --bg1: #312e81; --bg2: #7c3aed; --bg3: #db2777;
+    --page-bg: linear-gradient(135deg, #4f46e5 0%, #9333ea 38%, #db2777 72%, #0891b2 115%);
+    --tab-bg: rgba(255,255,255,.16); --tab-border: rgba(255,255,255,.30);
+    --tab-text: rgba(255,255,255,.82); --track: rgba(255,255,255,.32);
+    --section: #ffffff; --guide: rgba(255,255,255,.94); --footer: rgba(255,255,255,.78);
+    --preferred-bg: rgba(255,255,255,.26); --card-radius: 28px;
+    --card-blur: blur(22px) saturate(165%);
+    --shadow: 0 30px 80px -18px rgba(30,10,80,.55);
+    --orb-display: block; --orb-opacity: .55; --orb-a: #f472b6; --orb-b: #22d3ee;
+    --btn-bg: linear-gradient(90deg, var(--accent), var(--accent2));
+    --btn-shadow: 0 10px 24px -8px rgba(56,189,248,.65);
+    --badge-bg: rgba(255,255,255,.20); --badge-border: rgba(255,255,255,.35);
+  }}
+  html[data-theme="glass"] .card::before {{ display: block; opacity: .85; }}
+  html[data-theme="glass"] .brand-mark {{ background: linear-gradient(135deg, var(--accent), var(--accent2)); }}
+  html[data-theme="glass"] .ring-fill {{ stroke: url(#ringGrad); }}
+  html[data-theme="glass"] .progress-fill {{ background: linear-gradient(90deg, var(--accent), var(--accent2)); }}
+  html[data-theme="glass"] .hero-stat, html[data-theme="glass"] .stat-card,
+  html[data-theme="glass"] .info, html[data-theme="glass"] .config-row,
+  html[data-theme="glass"] .import-btn, html[data-theme="glass"] .chart-section.chart-empty {{
+    backdrop-filter: blur(14px) saturate(150%); -webkit-backdrop-filter: blur(14px) saturate(150%);
+  }}
+
+  /* بنفش شبانه */
+  html[data-theme="violet"] {{
+    --accent: #a78bfa; --accent2: #6366f1; --on-accent: #ffffff;
+    --text: #f3efff; --sub: #b7a8e0;
+    --glass-bg: rgba(32,22,64,.58); --glass-border: rgba(167,139,250,.30);
+    --glass-hi: rgba(196,181,253,.35);
+    --chip-bg: rgba(167,139,250,.10); --chip-border: rgba(167,139,250,.22);
+    --bg1: #0b0618; --bg2: #2a165e; --bg3: #170b38;
+    --page-bg: radial-gradient(circle at 15% 8%, #3b1d7a, transparent 46%), radial-gradient(circle at 88% 92%, #1e1b6e, transparent 48%), #0b0618;
+    --tab-bg: rgba(22,14,50,.65); --tab-border: rgba(167,139,250,.24);
+    --tab-text: #a794d8; --track: rgba(167,139,250,.22);
+    --section: #ddd2ff; --guide: #e4dcff; --footer: #8d7cc0;
+    --preferred-bg: rgba(167,139,250,.16); --card-radius: 24px;
+    --card-blur: blur(16px) saturate(145%);
+    --shadow: 0 28px 75px -16px rgba(20,5,60,.75);
+    --orb-display: block; --orb-opacity: .38; --orb-a: #8b5cf6; --orb-b: #3b82f6;
+    --btn-bg: linear-gradient(90deg, var(--accent2), var(--accent));
+    --btn-shadow: 0 10px 26px -8px rgba(124,58,237,.65);
+    --badge-bg: rgba(34,197,94,.12); --badge-border: rgba(34,197,94,.28);
+  }}
+  html[data-theme="violet"] .card::before {{ display: block; opacity: .6; }}
+  html[data-theme="violet"] .brand-mark {{ background: linear-gradient(135deg, var(--accent), var(--accent2)); }}
+  html[data-theme="violet"] .ring-fill {{ stroke: url(#ringGrad); }}
+  html[data-theme="violet"] .progress-fill {{ background: linear-gradient(90deg, var(--accent2), var(--accent)); }}
+
+  /* روشن */
+  html[data-theme="light"] {{
+    --accent: #4f46e5; --accent2: #06b6d4; --on-accent: #ffffff;
+    --text: #0f172a; --sub: #64748b;
+    --glass-bg: #ffffff; --glass-border: #e2e8f0; --glass-hi: rgba(255,255,255,.8);
+    --chip-bg: #f1f5f9; --chip-border: #e2e8f0;
+    --bg1: #eef2f7; --bg2: #e0e7ff; --bg3: #cffafe;
+    --page-bg: linear-gradient(180deg, #f8fafc 0%, #e8eef7 100%);
+    --tab-bg: #eef2f7; --tab-border: #e2e8f0; --tab-text: #64748b;
+    --track: #e2e8f0; --section: #334155; --guide: #334155; --footer: #94a3b8;
+    --preferred-bg: rgba(79,70,229,.08); --card-radius: 24px;
+    --card-blur: none;
+    --shadow: 0 24px 60px -18px rgba(15,23,42,.18);
+    --orb-display: none;
+    --btn-bg: linear-gradient(90deg, var(--accent), var(--accent2));
+    --btn-shadow: 0 10px 24px -10px rgba(79,70,229,.55);
+    --badge-bg: rgba(34,197,94,.10); --badge-border: rgba(34,197,94,.30);
+  }}
+  html[data-theme="light"] .brand-mark {{ background: linear-gradient(135deg, var(--accent), var(--accent2)); }}
+  html[data-theme="light"] .ring-fill {{ stroke: url(#ringGrad); }}
+  html[data-theme="light"] .progress-fill {{ background: linear-gradient(90deg, var(--accent), var(--accent2)); }}
+  html[data-theme="light"] .toast {{ background: #0f172a; color: #f8fafc; }}
+
+  /* نئون */
+  html[data-theme="neon"] {{
+    --accent: #2bff88; --accent2: #00e5ff; --on-accent: #02120a;
+    --text: #e6fff3; --sub: #7fd8ae;
+    --glass-bg: rgba(4,20,12,.88); --glass-border: rgba(52,255,170,.38);
+    --glass-hi: rgba(52,255,170,.45);
+    --chip-bg: rgba(52,255,170,.06); --chip-border: rgba(52,255,170,.22);
+    --bg1: #020604; --bg2: #06351d; --bg3: #04303a;
+    --page-bg: radial-gradient(circle at 18% 6%, rgba(43,255,136,.16), transparent 44%), radial-gradient(circle at 86% 94%, rgba(0,229,255,.13), transparent 46%), #020604;
+    --tab-bg: #03130b; --tab-border: rgba(52,255,170,.26); --tab-text: #63c795;
+    --track: rgba(52,255,170,.18);
+    --section: #b9ffd9; --guide: #c9ffe2; --footer: #4d9a72;
+    --preferred-bg: rgba(43,255,136,.12); --card-radius: 20px;
+    --card-blur: blur(10px);
+    --shadow: 0 0 42px rgba(43,255,136,.16), 0 26px 70px -18px rgba(0,0,0,.85);
+    --orb-display: block; --orb-opacity: .22; --orb-a: #2bff88; --orb-b: #00e5ff;
+    --btn-bg: linear-gradient(90deg, var(--accent), var(--accent2));
+    --btn-shadow: 0 0 22px rgba(43,255,136,.45);
+    --badge-bg: rgba(43,255,136,.10); --badge-border: rgba(43,255,136,.38);
+  }}
+  html[data-theme="neon"] .card::before {{ display: block; opacity: .7; }}
+  html[data-theme="neon"] .brand-mark {{ background: linear-gradient(135deg, var(--accent), var(--accent2)); box-shadow: 0 0 18px rgba(43,255,136,.5); }}
+  html[data-theme="neon"] .ring-fill {{ stroke: url(#ringGrad); filter: drop-shadow(0 0 5px rgba(43,255,136,.65)); }}
+  html[data-theme="neon"] .progress-fill {{ background: linear-gradient(90deg, var(--accent), var(--accent2)); box-shadow: 0 0 12px rgba(43,255,136,.55); }}
+  html[data-theme="neon"] h1 {{ text-shadow: 0 0 16px rgba(43,255,136,.35); }}
 
 </style>
 </head>
@@ -650,6 +792,15 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
       <span class="badge"><span class="dot"></span>{status_text}</span>
     </div>
     {inactive_notice_html}
+
+    <div class="theme-switch" role="group" aria-label="{ui['theme_label']}">
+      <span class="theme-label">{ui['theme_label']}</span>
+      <button type="button" class="theme-btn" data-theme-choice="night" aria-pressed="false" onclick="setTheme('night')">{ui['theme_night']}</button>
+      <button type="button" class="theme-btn" data-theme-choice="glass" aria-pressed="false" onclick="setTheme('glass')">{ui['theme_glass']}</button>
+      <button type="button" class="theme-btn" data-theme-choice="violet" aria-pressed="false" onclick="setTheme('violet')">{ui['theme_violet']}</button>
+      <button type="button" class="theme-btn" data-theme-choice="light" aria-pressed="false" onclick="setTheme('light')">{ui['theme_light']}</button>
+      <button type="button" class="theme-btn" data-theme-choice="neon" aria-pressed="false" onclick="setTheme('neon')">{ui['theme_neon']}</button>
+    </div>
 
     <div class="tab-nav">
       <button class="tab-btn active" data-tab="status" onclick="showTab('status')">{_ICON_STATUS_TAB}<span>{ui['tab_status']}</span></button>
@@ -745,6 +896,22 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
   <div class="toast" id="toast">{_ICON_CHECK}<span id="toastText">{ui['copied']}</span></div>
 
   <script>
+    var THEMES = ['night', 'glass', 'violet', 'light', 'neon'];
+    function syncThemeButtons() {{
+      var current = document.documentElement.getAttribute('data-theme') || 'night';
+      document.querySelectorAll('.theme-btn').forEach(function(b) {{
+        var on = b.getAttribute('data-theme-choice') === current;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }});
+    }}
+    function setTheme(name) {{
+      if (THEMES.indexOf(name) === -1) name = 'night';
+      document.documentElement.setAttribute('data-theme', name);
+      try {{ window.localStorage.setItem('nightnote-sub-theme', name); }} catch (e) {{}}
+      syncThemeButtons();
+    }}
+    syncThemeButtons();
     function showTab(name) {{
       document.querySelectorAll('.tab-panel').forEach(function(p) {{ p.classList.remove('active'); }});
       document.querySelectorAll('.tab-btn').forEach(function(b) {{ b.classList.remove('active'); }});
