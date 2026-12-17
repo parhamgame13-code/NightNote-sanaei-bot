@@ -542,16 +542,15 @@ async def get_config(call: CallbackQuery):
               else f"📲 <b>Config for «{esc(remark)}»</b>")
     await call.message.answer(title, parse_mode="HTML")
 
+    # فقط یک لینک: ساب هوشمند اگر باشد، وگرنه لینک مستقیم پنل
     if lang == "fa":
-        body = f"🔗 <b>لینک اشتراک</b>\n{code_html(fresh_link)}"
+        body = f"🔗 <b>لینک اشتراک</b>\n{code_html(web_link or fresh_link)}"
         if web_link:
-            body += (f"\n\n🌐 <b>لینک ساب هوشمند</b>\n{code_html(web_link)}"
-                     f"\n<blockquote>💡 خودش آپدیت می‌مونه؛ هم تو اپ هم تو مرورگر کار می‌کنه</blockquote>")
+            body += "\n<blockquote>💡 خودش آپدیت می‌مونه؛ هم تو اپ هم تو مرورگر کار می‌کنه</blockquote>"
     else:
-        body = f"🔗 <b>Subscription link</b>\n{code_html(fresh_link)}"
+        body = f"🔗 <b>Subscription link</b>\n{code_html(web_link or fresh_link)}"
         if web_link:
-            body += (f"\n\n🌐 <b>Smart subscription link</b>\n{code_html(web_link)}"
-                     f"\n<blockquote>💡 Self-updating; works in your VPN app and browser</blockquote>")
+            body += "\n<blockquote>💡 Self-updating; works in your VPN app and browser</blockquote>"
     await call.message.answer(body, parse_mode="HTML")
 
     if configs:

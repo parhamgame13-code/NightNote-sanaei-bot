@@ -50,17 +50,15 @@ def mono(text: str) -> str:
 def config_delivery_text(config: str, pretty_sub_link: str, lang: str) -> str:
     """بلوک واحد تحویل لینک: لینک خام + لینک ساب هوشمند (اگر موجود باشد) در یک پیام،
     با فرمت‌بندی HTML جدید تلگرام (کد تپ-برای-کپی + بلاک‌کوت)."""
-    block = f"🔗 <b>{'لینک اتصال' if lang == 'fa' else 'Connection link'}</b>\n{code_html(config)}"
+    # فقط یک لینک تحویل داده می‌شود: ساب هوشمند (اگر باشد)، وگرنه لینک مستقیم
     if pretty_sub_link:
-        label = ("🌐 لینک ساب هوشمند" if lang == "fa" else "🌐 Smart subscription link")
+        label = ("🔗 لینک اشتراک" if lang == "fa" else "🔗 Subscription link")
         hint = ("خودش آپدیت می‌مونه؛ هم تو اپ VPN هم تو مرورگر کار می‌کنه"
                 if lang == "fa" else
                 "Self-updating; works both in your VPN app and browser")
-        block += (
-            f"\n\n<b>{label}</b>\n{code_html(pretty_sub_link)}"
-            f"\n<blockquote>💡 {hint}</blockquote>"
-        )
-    return block
+        return (f"<b>{label}</b>\n{code_html(pretty_sub_link)}"
+                f"\n<blockquote>💡 {hint}</blockquote>")
+    return f"🔗 <b>{'لینک اشتراک' if lang == 'fa' else 'Subscription link'}</b>\n{code_html(config)}"
 
 
 def expandable_quote(text: str) -> tuple[str, list]:
