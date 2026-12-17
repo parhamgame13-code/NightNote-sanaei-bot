@@ -36,10 +36,39 @@ def test_delivery_kb_invite_button():
     assert "menu:referral" in cbs and "svc_cfg:7" in cbs
 
 
-def test_display_name_dedupes_brand_and_panel(monkeypatch):
-    monkeypatch.setattr(provisioning.settings, "SUB_BRAND_NAME", "NightNote")
-    assert provisioning.display_name_for("parham", "NightNote") == "NightNote-parham"
-    # بدون حساسیت به بزرگی حروف و با فاصله‌های اضافه هم تکراری حساب می‌شود
-    assert provisioning.display_name_for("parham", " nightnote ") == "NightNote-parham"
-    # اسم پنل متفاوت حفظ می‌شود
-    assert provisioning.display_name_for("parham", "DE-1") == "NightNote-DE-1-parham"
+def test_display_name_is_user_name_only():
+    # برند و اسم پنل در اسم کانفیگ تکرار نمی‌شوند؛ فقط <name> می‌ماند
+    assert provisioning.display_name_for("parham", "NightNote") == "parham"
+    assert provisioning.display_name_for("Unlimited-90d", "DE-1") == "Unlimited-90d"
+
+
+def test_plan_display_name_english_fallback():
+    assert provisioning.plan_display_name(0, 90) == "Unlimited-90d"
+    assert provisioning.plan_display_name(50, 30) == "50GB-30d"
+    assert provisioning.plan_display_name(0, 0) == "Unlimited"
+
+
+def test_display_name_drops_persian_remark():
+    # remark فارسی سرویس‌های قدیمی نباید وارد اسم کانفیگ شود
+    assert provisioning.display_name_for("نامحدود سه‌ماهه", "NightNote") == ""
+    assert provisioning.display_name_for("gift 60GB", "NightNote") == "gift-60GB"
+
+
+def test_config_names_note_style():
+    from urllib.parse import unquote
+
+    from app.panel.xui import apply_display_name
+
+    reality = "vless://u@static.example.cv:443?security=reality&type=tcp#old"
+    cdn1 = "vless://u@a.example.ir:2087?security=tls&type=xhttp#old"
+    cdn2 = "vless://u@b.example.ir:2087?security=tls&type=xhttp#old"
+    cdn3 = "vless://u@c.example.ir:2087?security=tls&type=xhttp#old"
+    names = [unquote(c.split("#", 1)[1]) for c in
+             apply_display_name([reality, cdn1, cdn2, cdn3], "Unlimited-90d")]
+    assert names == ["Note01-Unlimited-90d", "Note02-CDN-Unlimited-90d",
+                     "Note03-CDN-Unlimited-90d", "Note04-CDN-Unlimited-90d"]
+    # اسم دلخواه کاربر و حالت بدون اسم
+    named = apply_display_name([reality, cdn1], "parham")
+    assert [unquote(c.split("#", 1)[1]) for c in named] == ["Note01-parham", "Note02-CDN-parham"]
+    unnamed = apply_display_name([reality, cdn1], "")
+    assert [unquote(c.split("#", 1)[1]) for c in unnamed] == ["Note01", "Note02-CDN"]

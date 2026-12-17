@@ -980,6 +980,61 @@ def set_remark(link: str, name: str) -> str:
         return link
 
 
+def config_kind(link: str) -> str | None:
+    """نوع اتصال کانفیگ برای نام‌گذاری: reality یا cdn (xhttp/tls)."""
+    try:
+        if link.startswith("vmess://"):
+            b64 = link[len("vmess://"):]
+            padded = b64 + "=" * (-len(b64) % 4)
+            obj = json.loads(base64.b64decode(padded).decode("utf-8", "ignore"))
+            security = str(obj.get("tls") or "").lower()
+            transport = str(obj.get("net") or "").lower()
+        else:
+            from urllib.parse import parse_qs, urlparse
+            query = parse_qs(urlparse(link).query)
+            security = (query.get("security") or [""])[0].lower()
+            transport = (query.get("type") or [""])[0].lower()
+    except Exception:
+        return None
+    if security == "reality":
+        return "reality"
+    if transport == "xhttp" or security == "tls":
+        return "cdn"
+    return None
+
+
+def apply_display_name(configs: list[str], display_name: str,
+                       locations: list[str | None] | None = None) -> list[str]:
+    """اسم کانفیگ‌ها به سبک ساب شخصی: ریالیتی «Note01-<name>»، CDNها به
+    ترتیب «Note02-CDN-<name>»، «Note03-CDN-<name>» و اگر بیشتر بود شماره
+    ادامه پیدا می‌کند. <name> اسم دلخواه کاربر یا fallback پلن است و اگر
+    خالی باشد فقط Note01 / Note02-CDN می‌ماند. برند در اسم تکرار نمی‌شود.
+    لیبل لوکیشن فقط وقتی چند لوکیشن متفاوت هست اضافه می‌شود."""
+    kinds = [config_kind(cfg) for cfg in configs]
+    # شماره‌گذاری: اول ریالیتی‌ها از ۱، بعد CDNها و بقیه به ترتیب ادامه می‌دهند
+    numbers: list[int] = [0] * len(configs)
+    next_number = 1
+    for wanted in ("reality", "cdn", None):
+        for idx, kind in enumerate(kinds):
+            if kind == wanted:
+                numbers[idx] = next_number
+                next_number += 1
+    distinct_locations = {loc for loc in (locations or []) if loc}
+    multi_location = len(distinct_locations) > 1
+    renamed = []
+    for idx, cfg in enumerate(configs):
+        name = f"Note{numbers[idx]:02d}"
+        if kinds[idx] == "cdn":
+            name += "-CDN"
+        if display_name:
+            name += f"-{display_name}"
+        loc = locations[idx] if locations and idx < len(locations) else None
+        if multi_location and loc:
+            name = f"{name} {loc}"
+        renamed.append(set_remark(cfg, name))
+    return renamed
+
+
 async def build_client_configs(panel, sub_link: str, clean_count: int | None = None,
                                 display_name: str | None = None,
                                 use_healthcheck: bool = True) -> list[str]:
@@ -987,9 +1042,10 @@ async def build_client_configs(panel, sub_link: str, clean_count: int | None = N
     (panel.is_cf)، علاوه بر کانفیگ‌های اصلی (پشت CF)، به تعداد clean_count نسخه‌ی
     جداگانه با آی‌پی‌های تمیز پنل هم اضافه می‌شود (نه جایگزین؛ اضافه).
 
-    اگر display_name داده شود، نام (ps) همه‌ی کانفیگ‌ها (اصلی و کلین) با آن
-    جایگزین می‌شود؛ نسخه‌های کلین با پسوند 🌐۱، 🌐۲ ... مشخص می‌شوند. اگر داده
-    نشود، نام‌گذاری خام پنل (بدون تغییر) باقی می‌ماند.
+    اگر display_name داده شود (حتی خالی)، نام (ps) همه‌ی کانفیگ‌ها به سبک
+    Note01-<name> / Note02-CDN-<name> جایگزین می‌شود؛ نسخه‌های کلین با
+    پسوند 🌐۱، 🌐۲ ... مشخص می‌شوند. اگر None باشد، نام‌گذاری خام پنل
+    (بدون تغییر) باقی می‌ماند.
 
     use_healthcheck=True (پیش‌فرض) یعنی پیش از انتخاب IPهای تمیز، سلامت/سرعت
     واقعی‌شان چک می‌شود (نگاه کنید به app.services.ip_healthcheck) و فقط
@@ -1004,7 +1060,7 @@ async def build_client_configs(panel, sub_link: str, clean_count: int | None = N
     )
     if not configs:
         return []
-    if display_name:
+    if display_name is not None:
         # قبل از این‌که remark هر کانفیگ رو با display_name یکسان جایگزین
         # کنیم، لیبل لوکیشن رو از روی remark اصلیِ همون inbound (که پنل
         # ساخته) تشخیص می‌دیم. اگه پنل چند inbound با لوکیشن‌های متفاوت داشته
@@ -1014,13 +1070,9 @@ async def build_client_configs(panel, sub_link: str, clean_count: int | None = N
         # برای اکثریت پنل‌ها هیچ تغییری تو ظاهر ساب ایجاد نشه.
         original_remarks = [get_remark(cfg) for cfg in configs]
         detected_locations = [detect_location_label(r) for r in original_remarks]
-        distinct = {loc for loc in detected_locations if loc}
-        multi_location = len(distinct) > 1
-        new_configs = []
-        for cfg, loc in zip(configs, detected_locations, strict=False):
-            final_name = f"{display_name} {loc}" if (multi_location and loc) else display_name
-            new_configs.append(set_remark(cfg, final_name))
-        configs = new_configs
+        # اسم نهایی سبک Note01-<name> / Note02-CDN-<name> است تا کانفیگ‌های
+        # یک ساب اسم یکسان نداشته باشند.
+        configs = apply_display_name(configs, display_name, detected_locations)
     if getattr(panel, "is_cf", False):
         if clean_count is None:
             try:
@@ -1056,7 +1108,7 @@ async def build_client_configs(panel, sub_link: str, clean_count: int | None = N
             for idx, ip in enumerate(ips, start=1):
                 for cfg in configs:
                     swapped = swap_config_host(cfg, ip)
-                    if display_name:
+                    if display_name is not None:
                         # نکته‌ی مهم: از نامِ فعلیِ همین cfg (که بالاتر، اگر پنل
                         # چند-لوکیشنی بود، لیبل لوکیشن مثل 🇩🇪 Germany بهش اضافه
                         # شده) استفاده می‌کنیم، نه از display_name خام — وگرنه

@@ -220,20 +220,21 @@ def _gen_email(tg_id: int, custom_name: str = "", fallback: str = "") -> str:
     return f"{base}-{suffix}"
 
 
+def plan_display_name(gb: int, days: int) -> str:
+    """اسم انگلیسی تمیز پلن برای کانفیگ، وقتی کاربر اسم دلخواه نزده است؛
+    عنوان فارسی پلن (مثل «نامحدود سه‌ماهه») در برنامه‌ها بد دیده می‌شود."""
+    base = "Unlimited" if not gb else f"{gb}GB"
+    return f"{base}-{days}d" if days else base
+
+
 def display_name_for(remark: str, panel_name: str = "") -> str:
-    """نام تمیزِ نهایی که در کانفیگ‌های تولیدی نمایش داده می‌شود:
-    برند + اسم پنل (همونی که در مدیریت پنل‌ها ست شده) + اسم سرویس/کاربر —
-    بدون آیدی تلگرام یا کد رندوم اضافه."""
-    parts: list[str] = []
-    seen: set[str] = set()
-    for raw in (settings.SUB_BRAND_NAME, panel_name, remark):
-        part = raw.strip() if raw else ""
-        # برند و اسم پنل ممکن است یکی باشند (مثلاً هر دو NightNote)؛
-        # قسمت تکراری بدون حساسیت به بزرگی حروف حذف می‌شود.
-        if part and part.casefold() not in seen:
-            seen.add(part.casefold())
-            parts.append(part)
-    return "-".join(parts) if parts else "config"
+    """بخش <name> اسم کانفیگ: فقط اسم دلخواه کاربر (یا fallback انگلیسی پلن)،
+    بدون برند NightNote و اسم پنل — سبک نهایی Note01-<name> و
+    Note02-CDN-<name> در apply_display_name ساخته می‌شود. فقط حروف انگلیسی/
+    عدد/خط‌فاصله می‌ماند؛ remark فارسیِ سرویس‌های قدیمی خالی برمی‌گردد تا
+    اسم کانفیگ در برنامه‌ها خراب دیده نشود. panel_name برای سازگاری
+    فراخوانی‌های قبلی نگه داشته شده و استفاده نمی‌شود."""
+    return re.sub(r"[^A-Za-z0-9_-]+", "-", (remark or "").strip()).strip("-")
 
 
 async def _get_client_configs(panel: Panel, sub_link: str, display_name: str = "") -> tuple[list, str]:
@@ -244,7 +245,8 @@ async def _get_client_configs(panel: Panel, sub_link: str, display_name: str = "
     و باقی فرآیند ساخت سرویس (که مهم‌تر است) مختل نمی‌شود.
     """
     try:
-        configs = await build_client_configs(panel, sub_link, display_name=display_name or None)
+        # display_name خالی هم معتبر است (اسم Note01 بدون <name>)؛ فقط None یعنی دست نزن
+        configs = await build_client_configs(panel, sub_link, display_name=display_name)
     except Exception:
         configs = []
     text = "\n\n".join(configs) if configs else ""
@@ -285,7 +287,7 @@ async def create_service(tg_id: int, plan_id: int, custom_name: str = "") -> dic
         if not user or not plan:
             raise ValueError("کاربر یا پلن نامعتبر است")
         user_id, plan_gb, plan_days = user.id, plan.gb, plan.days
-        plan_title, post_text = plan.title, plan.post_purchase_text
+        post_text = plan.post_purchase_text
 
     panel = select_best_panel(plan_id)
     if not panel:
@@ -314,7 +316,7 @@ async def create_service(tg_id: int, plan_id: int, custom_name: str = "") -> dic
     if plan_days > 0:
         expire_at = dt.datetime.now(dt.UTC) + dt.timedelta(days=plan_days)
 
-    display_name = sanitize_custom_name(custom_name) or plan_title
+    display_name = sanitize_custom_name(custom_name) or plan_display_name(plan_gb, plan_days)
     sub_token = _new_sub_token()
     try:
         with get_session() as s:
@@ -448,8 +450,8 @@ async def create_free_trial(tg_id: int) -> dict:
         raise
 
     await client.close()
-    trial_remark = "تست رایگان" if user_lang != "en" else "Free Trial"
-    configs, configs_text = await _get_client_configs(panel, sub_link, display_name_for(trial_remark, panel.name))
+    # اسم کانفیگ تست هم انگلیسی تمیز؛ remark فارسی فقط برای نمایش در ربات است
+    configs, configs_text = await _get_client_configs(panel, sub_link, display_name_for("FreeTrial", panel.name))
     return {
         "service_id": svc_id,
         "config": sub_link or "(لینک در پنل موجود است)",
@@ -564,7 +566,7 @@ async def create_volume_service(tg_id: int, panel_id: int, total_gb: int,
     if expire_days > 0:
         expire_at = dt.datetime.now(dt.UTC) + dt.timedelta(days=expire_days)
 
-    display_name = sanitize_custom_name(custom_name) or f"vol{total_gb}gb"
+    display_name = sanitize_custom_name(custom_name) or plan_display_name(total_gb, expire_days)
     sub_token = _new_sub_token()
     try:
         with get_session() as s:
