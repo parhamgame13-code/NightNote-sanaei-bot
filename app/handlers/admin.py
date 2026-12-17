@@ -39,7 +39,15 @@ from app.keyboards.menus import admin_menu_kb
 from app.keyboards.styled import DANGER, PRIMARY, SUCCESS, ikb
 from app.panel.xui import XUIClient, build_client_configs, fetch_sub_raw_debug, make_client_from_panel
 from app.services import provisioning, repo, wallet
-from app.services.settings_store import EDITABLE_KEYS, LABELS, get_biz, get_bot_active, set_biz, set_bot_active
+from app.services.settings_store import (
+    EDITABLE_KEYS,
+    LABELS,
+    SETTINGS_GROUPS,
+    display_value,
+    get_bot_active,
+    set_biz,
+    set_bot_active,
+)
 from app.utils.helpers import (
     code_html,
     esc,
@@ -3932,36 +3940,65 @@ async def adm_ticket_close(call: CallbackQuery):
 # ============ تنظیمات کسب‌وکار (قابل ویرایش از پنل) ============
 
 async def _render_settings(call: CallbackQuery) -> None:
-    """ساخت و نمایش صفحه‌ی تنظیمات (برای استفاده مشترک بین adm_settings و toggle_bot)."""
+    """صفحه‌ی اصلی تنظیمات: وضعیت کلی + گروه‌ها (نه دیوار بلند دکمه‌ها)."""
     bot_active = get_bot_active()
-    status_icon = "✅ روشن" if bot_active else "🔴 خاموش (تعمیر)"
-    toggle_label = "🔴 خاموش کردن ربات برای کاربران" if bot_active else "✅ روشن کردن ربات"
-
     premium_on = is_premium_active()
-    premium_status_icon = "✅ روشن (فقط آیکن پریمیوم)" if premium_on else "❌ خاموش (فقط ایموجی یونیکد)"
-    premium_toggle_label = "❌ خاموش کردن ایموجی پریمیوم" if premium_on else "✅ روشن کردن ایموجی پریمیوم"
-
     lines = [
-        "⚙️ تنظیمات کسب‌وکار (بدون نیاز به ریستارت ربات):\n",
-        f"🤖 وضعیت ربات: {status_icon}\n",
-        f"💎 ایموجی پریمیوم دکمه‌ها/متن‌ها: {premium_status_icon}\n",
+        "⚙️ <b>تنظیمات NightNote</b>\n",
+        f"🤖 ربات: {'✅ روشن' if bot_active else '🔴 خاموش (تعمیر)'}",
+        f"💎 ایموجی پریمیوم: {'✅ روشن' if premium_on else '❌ خاموش'}",
+        "\nبخش موردنظرت رو انتخاب کن 👇",
     ]
     rows = [
-        [ikb(toggle_label, style=SUCCESS if "فعال" in toggle_label and "غیر" not in toggle_label else DANGER, callback_data="adm:toggle_bot")],
-        [ikb(premium_toggle_label, style=DANGER if premium_on else SUCCESS, callback_data="adm:toggle_premium_emoji")],
-        [ikb("🎨 مدیریت ایموجی‌های پریمیوم", style=PRIMARY, callback_data="adm:premium_emoji_menu")],
+        [ikb("🔴 خاموش کردن ربات" if bot_active else "✅ روشن کردن ربات",
+             style=DANGER if bot_active else SUCCESS,
+             callback_data="adm:toggle_bot")],
     ]
-    for key in EDITABLE_KEYS:
-        val = get_biz(key) or "—"
-        if len(val) > 40:
-            val = val[:40] + "…"
-        lines.append(f"{LABELS[key]}:\n  {val}")
-        rows.append([ikb(f"✏️ {LABELS[key]}", style=PRIMARY, callback_data=f"setbiz:{key}")])
-    rows.append([ikb("⚡️ حالت فروش (plan/volume)", style=PRIMARY, callback_data="adm:salemode")])
+    group_rows = []
+    for gid, (title, _keys) in SETTINGS_GROUPS.items():
+        group_rows.append(ikb(title, style=PRIMARY,
+                              callback_data=f"adm:settings:{gid}"))
+    for i in range(0, len(group_rows), 2):
+        rows.append(group_rows[i:i + 2])
+    rows.append([ikb("⚡️ حالت فروش", style=PRIMARY, callback_data="adm:salemode")])
+    rows.append([
+        ikb("❌ خاموش کردن ایموجی پریمیوم" if premium_on else "✅ روشن کردن ایموجی پریمیوم",
+             style=DANGER if premium_on else SUCCESS,
+             callback_data="adm:toggle_premium_emoji"),
+        ikb("🎨 ایموجی‌های پریمیوم", style=PRIMARY,
+            callback_data="adm:premium_emoji_menu"),
+    ])
     rows.append([ikb("🔙 بازگشت", style=PRIMARY, callback_data="adm:back")])
+    await call.message.edit_text("\n".join(lines), parse_mode="HTML",
+                                 reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    await call.answer()
+
+
+async def _render_settings_group(call: CallbackQuery, gid: str) -> None:
+    """یک گروه از تنظیمات: مقدار فعلی هر مورد + دکمه‌ی ویرایش همان مورد."""
+    title, keys = SETTINGS_GROUPS[gid]
+    lines = [f"{title}\n"]
+    rows = []
+    for key in keys:
+        lines.append(f"{LABELS[key]}:\n  {display_value(key)}")
+        rows.append([ikb(f"✏️ {LABELS[key]}", style=PRIMARY,
+                         callback_data=f"setbiz:{key}")])
+    rows.append([ikb("🔙 بازگشت به تنظیمات", style=PRIMARY,
+                     callback_data="adm:settings")])
     await call.message.edit_text("\n".join(lines),
                                  reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
     await call.answer()
+
+
+@router.callback_query(F.data.startswith("adm:settings:"))
+@_manage_only
+async def adm_settings_group(call: CallbackQuery, state: FSMContext):
+    await state.clear()
+    gid = call.data.split(":", 2)[2]
+    if gid not in SETTINGS_GROUPS:
+        await call.answer("نامعتبر", show_alert=True)
+        return
+    await _render_settings_group(call, gid)
 
 
 @router.callback_query(F.data == "adm:settings")

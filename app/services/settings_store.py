@@ -23,22 +23,22 @@ _ENV_FALLBACK = {
 LABELS = {
     "card_number": "💳 شماره کارت",
     "card_holder": "👤 صاحب کارت",
-    "support_username": "🆘 آیدی پشتیبانی (بدون @)",
+    "support_username": "🆘 آیدی پشتیبانی",
     "ton_wallet": "🪙 آدرس کیف‌پول Gram",
-    "force_channels": "📢 کانال‌های جوین اجباری (با کاما)",
+    "force_channels": "📢 کانال‌های عضویت اجباری",
     "receipt_channel_id": "🧾 آیدی عددی کانال دریافت فیش",
     "referral_welcome_gb": "🎁 هدیه‌ی خوش‌آمد هر کاربر (گیگ)",
     "referral_per_referral_gb": "🍃 پاداش هر رفرال — عضو کانال (گیگ)",
     "referral_milestone_size": "🎁 تعداد نفرات واجد شرط برای پاداش پلکانی",
     "referral_milestone_days": "🎁 مدت سرویس نامحدود پاداش پلکانی (روز)",
-    "notify_days_before": "⏰ روزهای مانده تا انقضا برای ارسال اعلان (عدد صحیح)",
-    "free_trial_enabled": "🎁 تست رایگان فعال؟ (1=بله / 0=خیر)",
+    "notify_days_before": "⏰ اعلان انقضا — چند روز قبل؟",
+    "free_trial_enabled": "🎁 تست رایگان فعال باشد؟",
     "free_trial_mb": "📦 حجم تست رایگان (مگابایت)",
-    "free_trial_hours": "⏱ مدت تست رایگان (ساعت، می‌تواند اعشاری باشد)",
+    "free_trial_hours": "⏱ مدت تست رایگان (ساعت)",
     "free_trial_max": "🔢 حداکثر دفعات استفاده هر کاربر از تست رایگان",
-    "clean_ip_count": "🌐 تعداد کانفیگ آی‌پی‌تمیز اضافه‌شده به هر ساب (پنل‌های پشت CF)",
-    "clean_ip_healthcheck": "🩺 بررسی سلامت خودکار آی‌پی‌های تمیز قبل از انتخاب؟ (1=بله / 0=خیر)",
-    "brand_color_hex": "🎨 رنگ برند صفحه‌ی وب ساب (کد HEX، مثال: #6366f1)",
+    "clean_ip_count": "🌐 تعداد کانفیگ اضافه در هر ساب",
+    "clean_ip_healthcheck": "🩺 بررسی خودکار سلامت کانفیگ‌ها؟",
+    "brand_color_hex": "🎨 رنگ برند صفحه‌ی ساب",
 }
 
 _NUMERIC_DEFAULTS = {
@@ -52,6 +52,40 @@ _NUMERIC_DEFAULTS = {
 }
 
 EDITABLE_KEYS = list(LABELS.keys())
+
+# گروه‌بندی صفحه‌ی تنظیمات ادمین: به‌جای دیوار بلند دکمه‌ها، اول گروه‌ها دیده می‌شوند.
+SETTINGS_GROUPS = {
+    "payment": ("💳 پرداخت", ["card_number", "card_holder", "ton_wallet",
+                               "receipt_channel_id"]),
+    "referral": ("🎁 رفرال و هدیه", ["referral_welcome_gb",
+                                     "referral_per_referral_gb",
+                                     "referral_milestone_size",
+                                     "referral_milestone_days"]),
+    "trial": ("🎁 تست رایگان", ["free_trial_enabled", "free_trial_mb",
+                                "free_trial_hours", "free_trial_max"]),
+    "channels": ("📢 کانال‌ها و پشتیبانی", ["support_username",
+                                            "force_channels",
+                                            "notify_days_before"]),
+    "appearance": ("🎨 ظاهر و ساب", ["clean_ip_count",
+                                     "clean_ip_healthcheck",
+                                     "brand_color_hex"]),
+}
+
+_BOOL_KEYS = {"free_trial_enabled", "clean_ip_healthcheck"}
+_PLACEHOLDERS = {"6037-9911-xxxx-xxxx", "YourSupport", "نام صاحب کارت"}
+
+
+def display_value(key: str) -> str:
+    """مقدار قابل‌نمایش تنظیم: بله/خیر برای کلیدهای بولی، و «تنظیم نشده»
+    برای مقادیر placeholder پیش‌فرض تا ادمین گول نخورد."""
+    val = (get_biz(key) or "").strip()
+    if key in _BOOL_KEYS:
+        if key == "free_trial_enabled":
+            return "✅ بله" if free_trial_enabled() else "❌ خیر"
+        return "✅ بله" if clean_ip_healthcheck_enabled() else "❌ خیر"
+    if not val or val in _PLACEHOLDERS:
+        return "⚠️ تنظیم نشده"
+    return val[:40] + "…" if len(val) > 40 else val
 
 
 def get_biz(key: str) -> str:

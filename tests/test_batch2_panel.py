@@ -32,6 +32,11 @@ class FakeContent:
     async def read(self, n=-1):
         return self.raw if n < 0 else self.raw[:n]
 
+    async def iter_chunked(self, n):
+        # chunkهای کوچک: مثل aiohttp واقعی که بدنه را تکه‌تکه می‌دهد
+        for i in range(0, len(self.raw), 64):
+            yield self.raw[i:i + 64]
+
 
 class FakeResp:
     def __init__(self, status, body):

@@ -61,11 +61,20 @@ MAX_LOGIN_PAGE_BYTES = 1024 * 1024
 
 
 async def _read_capped(resp, limit: int) -> str:
-    """بدنه‌ی پاسخ را حداکثر تا limit بایت می‌خواند؛ بیشتر از آن خطاست."""
-    raw = await resp.content.read(limit + 1)
-    if len(raw) > limit:
-        raise XUIError(f"پاسخ پنل بیش از حد بزرگ است (>{limit} بایت)")
-    return raw.decode("utf-8", "ignore")
+    """بدنه‌ی پاسخ را کامل ولی حداکثر تا limit بایت می‌خواند؛ بیشتر خطاست.
+
+    resp.content.read(n) در aiohttp فقط اولین chunk موجود را برمی‌گرداند،
+    نه لزوماً کل بدنه را — پاسخ بزرگ inbounds/list با همین ناقص می‌شد و
+    JSON معتبر پنل «پاسخ نامعتبر» گزارش می‌شد. پس chunkها را تا انتها
+    جمع می‌کنیم و سقف حجم را حین خواندن اعمال می‌کنیم."""
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in resp.content.iter_chunked(64 * 1024):
+        total += len(chunk)
+        if total > limit:
+            raise XUIError(f"پاسخ پنل بیش از حد بزرگ است (>{limit} بایت)")
+        chunks.append(chunk)
+    return b"".join(chunks).decode("utf-8", "ignore")
 
 
 def new_sub_id() -> str:

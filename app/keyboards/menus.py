@@ -30,34 +30,35 @@ def _home_btn(lang: str) -> InlineKeyboardButton:
 
 def main_menu_kb(lang: str, is_admin: bool = False,
                  trial_enabled: bool = False) -> InlineKeyboardMarkup:
-    """منوی اصلی کاملاً Inline — بدون Reply Keyboard."""
+    """منوی اصلی مشتری‌محور: خرید تمام‌عرض و برجسته، بقیه در ردیف‌های دوتایی."""
     fa = lang == "fa"
     rows = [
+        [ikb("🛒 خرید اشتراک" if fa else "🛒 Buy Subscription",
+             style=SUCCESS, callback_data="menu:buy")],
         [
-            ikb("🛒 خرید سرویس" if fa else "🛒 Buy Service",
-                style=SUCCESS, callback_data="menu:buy"),
             ikb("📦 سرویس‌های من" if fa else "📦 My Services",
                 style=PRIMARY, callback_data="menu:services"),
-        ],
-        [
             ikb("💰 کیف پول" if fa else "💰 Wallet",
-                style=SUCCESS, callback_data="menu:wallet"),
-            ikb("🎁 زیرمجموعه‌گیری" if fa else "🎁 Referral",
-                style=PRIMARY, callback_data="menu:referral"),
-        ],
-        [
-            ikb("💬 پشتیبانی" if fa else "💬 Support",
-                style=PRIMARY, callback_data="menu:support"),
-            ikb("📚 آموزش" if fa else "📚 Tutorial",
-                style=PRIMARY, callback_data="menu:tutorial"),
+                style=PRIMARY, callback_data="menu:wallet"),
         ],
     ]
-    last = [ikb("🌐 زبان" if fa else "🌐 Language",
-                style=PRIMARY, callback_data="menu:lang")]
     if trial_enabled:
-        last.append(ikb("🎁 تست رایگان" if fa else "🎁 Free Trial",
-                        style=PRIMARY, callback_data="menu:trial"))
-    rows.append(last)
+        rows.append([ikb("🎁 تست رایگان" if fa else "🎁 Free Trial",
+                         style=SUCCESS, callback_data="menu:trial")])
+    rows += [
+        [
+            ikb("🎁 دعوت دوستان" if fa else "🎁 Invite Friends",
+                style=PRIMARY, callback_data="menu:referral"),
+            ikb("💬 پشتیبانی" if fa else "💬 Support",
+                style=PRIMARY, callback_data="menu:support"),
+        ],
+        [
+            ikb("📚 آموزش اتصال" if fa else "📚 Setup Guide",
+                style=PRIMARY, callback_data="menu:tutorial"),
+            ikb("🌐 زبان" if fa else "🌐 Language",
+                style=PRIMARY, callback_data="menu:lang"),
+        ],
+    ]
     if is_admin:
         rows.append([ikb("⚙️ پنل مدیریت" if fa else "⚙️ Admin Panel",
                          style=PRIMARY, callback_data="menu:admin")])
