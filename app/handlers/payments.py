@@ -49,6 +49,7 @@ from app.config import settings
 from app.database.db import get_session
 from app.database.models import Transaction, User
 from app.handlers.states import ChargeStates
+from app.keyboards.menus import back_to_menu_kb, cancel_home_kb
 from app.keyboards.styled import DANGER, PRIMARY, SUCCESS, ikb
 from app.services import pricing, repo, ton, wallet
 from app.services.settings_store import get_biz
@@ -105,7 +106,7 @@ async def pay_card(call: CallbackQuery, state: FSMContext):
     await call.message.edit_text(
         t("card_info", lang, amount=format_toman(amount),
           card=get_biz("card_number") or "—", holder=get_biz("card_holder") or "—"),
-        parse_mode="HTML",
+        parse_mode="HTML", reply_markup=cancel_home_kb(lang),
     )
 
 
@@ -139,9 +140,11 @@ async def pay_ton(call: CallbackQuery, state: FSMContext):
     await state.clear()
     log_action(call.from_user.id, "ton_pending", f"tx={tx_id} ton={ton_amount} code={pay_code}")
 
-    kb = InlineKeyboardMarkup(inline_keyboard=[[
-        ikb("🔄 پرداخت کردم / بررسی", style=PRIMARY, callback_data=f"tonchk:{tx_id}")
-    ]])
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [ikb("🔄 پرداخت کردم / بررسی", style=PRIMARY, callback_data=f"tonchk:{tx_id}")],
+        [ikb("🏠 منوی اصلی" if lang == "fa" else "🏠 Main Menu",
+             style=PRIMARY, callback_data="menu:home")],
+    ])
     if lang == "fa":
         text = (
             f"🪙 برای شارژ <b>{format_toman(amount)} تومان</b>، دقیقاً مبلغ زیر را به آدرس زیر واریز کنید:\n\n"
@@ -283,7 +286,8 @@ async def receive_receipt(message: Message, state: FSMContext):
             return
         tx_id = tx.id
     await state.clear()
-    await message.answer(t("receipt_received", lang))
+    await message.answer(t("receipt_received", lang),
+                         reply_markup=back_to_menu_kb(lang))
     log_action(message.from_user.id, "receipt_submitted", f"tx={tx_id} method={method}")
 
     caption = (f"🧾 فیش جدید #{tx_id}\n👤 {esc(message.from_user.full_name)} "
@@ -619,7 +623,7 @@ async def stars_paid(message: Message):
     await message.answer(
         t("stars_paid_ok", lang, stars=sp.total_amount,
           toman=format_toman(amount), tx_id=tx_id),
-        parse_mode="HTML",
+        parse_mode="HTML", reply_markup=back_to_menu_kb(lang),
     )
 
     admin_msg = (

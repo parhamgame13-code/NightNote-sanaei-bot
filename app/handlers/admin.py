@@ -35,7 +35,7 @@ from app.database.models import (
     User,
 )
 from app.handlers.states import AdminStates
-from app.keyboards.menus import admin_menu_kb
+from app.keyboards.menus import admin_cancel_nav_kb, admin_menu_kb, admin_nav_kb
 from app.keyboards.styled import DANGER, PRIMARY, SUCCESS, ikb
 from app.panel.xui import XUIClient, build_client_configs, fetch_sub_raw_debug, make_client_from_panel
 from app.services import provisioning, repo, wallet
@@ -188,6 +188,10 @@ async def _advance(message: Message, state: FSMContext, text: str,
             await message.delete()
         except Exception:
             pass
+    if "reply_markup" not in kwargs and not text.lstrip().startswith("⏳"):
+        # هیچ مرحله‌ای بن‌بست نیست: وسط ویزارد لغو+برگشت، پیام پایانی برگشت.
+        kwargs["reply_markup"] = admin_cancel_nav_kb() \
+            if await state.get_state() else admin_nav_kb()
     sent = await message.answer(text, **kwargs)
     await state.update_data(ui_msg_id=sent.message_id)
     return sent
@@ -964,14 +968,15 @@ async def adm_broadcast(call: CallbackQuery, state: FSMContext):
         "📣 پیام همگانی را ارسال کنید.\n"
         "برای زمان‌بندی، اول تاریخ را به شکل زیر در خط اول بنویسید:\n"
         f"{code_html('SCHEDULE 2026-06-20 09:00')}\nسپس در خطوط بعد متن پیام.",
-        parse_mode="HTML")
+        parse_mode="HTML", reply_markup=admin_cancel_nav_kb())
 
 
 @router.message(AdminStates.broadcast)
 @_manage_only
 async def do_broadcast(message: Message, state: FSMContext):
     if not _require_text(message):
-        await message.answer("⚠️ پیام همگانی باید متنی باشد؛ متن را بفرستید یا /cancel بزنید.")
+        await message.answer("⚠️ پیام همگانی باید متنی باشد؛ متن را بفرستید یا لغو کنید.",
+                             reply_markup=admin_cancel_nav_kb())
         return
     text = message.text or ""
     # زمان‌بندی — مستقیم اجرا میشه بدون preview
@@ -3108,7 +3113,9 @@ async def edittextlang_start(call: CallbackQuery, state: FSMContext):
         "• اگر متن شامل {متغیر}هایی مثل {name} یا {price} است، همان‌ها را دقیقاً "
         "همین‌طور (با همان نام) در متن جدید هم نگه دارید.\n"
         "• برای بازگشت به مقدار پیش‌فرض، فقط بنویسید: -",
-        parse_mode=None)
+        parse_mode=None,
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            ikb("❌ انصراف", style=DANGER, callback_data=f"adm:texts:{page}")]]))
     await call.answer()
 
 
@@ -3128,7 +3135,7 @@ async def edittext_do(message: Message, state: FSMContext):
             if row:
                 s.delete(row)
             await _advance(message, state, f"✅ متن «{key_label(key)}» ({lang}) به پیش‌فرض برگشت.",
-                           reply_markup=admin_menu_kb("fa"))
+                           reply_markup=_texts_page_kb(int(page or 0)))
             await state.clear()
             log_action(message.from_user.id, "reset_text", f"{key}:{lang}")
             return
@@ -3137,7 +3144,7 @@ async def edittext_do(message: Message, state: FSMContext):
         else:
             s.add(BotText(key=key, lang=lang, value=new_text))
     await _advance(message, state, f"✅ متن «{key_label(key)}» ({lang}) به‌روزرسانی شد.",
-                   reply_markup=admin_menu_kb("fa"))
+                   reply_markup=_texts_page_kb(int(page or 0)))
     await state.clear()
     log_action(message.from_user.id, "set_text", f"{key}:{lang}")
 
@@ -3892,7 +3899,8 @@ async def adm_ticket_reply_start(call: CallbackQuery, state: FSMContext):
 @_admin_only
 async def adm_ticket_reply_do(message: Message, state: FSMContext):
     if not _require_text(message):
-        await message.answer("⚠️ پاسخ تیکت را متنی بفرستید یا /cancel بزنید.")
+        await message.answer("⚠️ پاسخ تیکت را متنی بفرستید یا لغو کنید.",
+                             reply_markup=admin_cancel_nav_kb())
         return
     data = await state.get_data()
     tid = data.get("reply_tid")
@@ -3974,19 +3982,34 @@ async def _render_settings(call: CallbackQuery) -> None:
     await call.answer()
 
 
-async def _render_settings_group(call: CallbackQuery, gid: str) -> None:
-    """یک گروه از تنظیمات: مقدار فعلی هر مورد + دکمه‌ی ویرایش همان مورد."""
+def _settings_group_content(gid: str, notice: str = ""):
+    """متن + کیبورد یک گروه تنظیمات؛ notice پیام تأیید ویرایش است که بالای
+    همان صفحه می‌نشیند تا ادمین بعد از ذخیره، مقدار جدید را ببیند و بدون
+    /start به ویرایش بعدی ادامه دهد."""
     title, keys = SETTINGS_GROUPS[gid]
-    lines = [f"{title}\n"]
+    lines = ([notice, ""] if notice else []) + [f"{title}\n"]
     rows = []
     for key in keys:
         lines.append(f"{LABELS[key]}:\n  {display_value(key)}")
         rows.append([ikb(f"✏️ {LABELS[key]}", style=PRIMARY,
                          callback_data=f"setbiz:{key}")])
     rows.append([ikb("🔙 بازگشت به تنظیمات", style=PRIMARY,
-                     callback_data="adm:settings")])
-    await call.message.edit_text("\n".join(lines),
-                                 reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+                     callback_data="adm:settings"),
+                 ikb("🏠 منوی اصلی", style=PRIMARY, callback_data="menu:home")])
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _group_of_key(key: str) -> str:
+    for gid, (_title, keys) in SETTINGS_GROUPS.items():
+        if key in keys:
+            return gid
+    return "payment"
+
+
+async def _render_settings_group(call: CallbackQuery, gid: str) -> None:
+    """یک گروه از تنظیمات: مقدار فعلی هر مورد + دکمه‌ی ویرایش همان مورد."""
+    text, kb = _settings_group_content(gid)
+    await call.message.edit_text(text, reply_markup=kb)
     await call.answer()
 
 
@@ -4087,12 +4110,14 @@ async def addemoji_start(call: CallbackQuery, state: FSMContext):
         await call.message.edit_text(
             "همون ایموجی پریمیوم موردنظرت رو مستقیم همین‌جا بفرست "
             "(باید خودِ ایموجی پریمیوم باشه، نه یه ایموجی معمولی؛ می‌تونی چند تا رو "
-            "پشت‌سرهم هم بفرستی، هرکدوم رو جدا ثبت می‌کنم).")
+            "پشت‌سرهم هم بفرستی، هرکدوم رو جدا ثبت می‌کنم).",
+            reply_markup=admin_cancel_nav_kb())
     except Exception:
         await call.message.answer(
             "همون ایموجی پریمیوم موردنظرت رو مستقیم همین‌جا بفرست "
             "(باید خودِ ایموجی پریمیوم باشه، نه یه ایموجی معمولی؛ می‌تونی چند تا رو "
-            "پشت‌سرهم هم بفرستی، هرکدوم رو جدا ثبت می‌کنم).")
+            "پشت‌سرهم هم بفرستی، هرکدوم رو جدا ثبت می‌کنم).",
+            reply_markup=admin_cancel_nav_kb())
     await call.answer()
 
 
@@ -4207,11 +4232,14 @@ async def setbiz_do(message: Message, state: FSMContext):
     key = data.get("biz_key")
     if not key or key not in EDITABLE_KEYS:
         await state.clear()
-        await _advance(message, state, "منقضی شد، دوباره تلاش کنید.")
+        await _advance(message, state, "منقضی شد، دوباره تلاش کنید.",
+                       reply_markup=admin_nav_kb("adm:settings",
+                                                "🔙 تنظیمات"))
         return
     if not _require_text(message):
         await _advance(message, state,
-                       "⚠️ مقدار جدید را متنی بفرستید (برای خالی‌کردن: -).")
+                       "⚠️ مقدار جدید را متنی بفرستید (برای خالی‌کردن: -).",
+                       reply_markup=admin_cancel_nav_kb())
         return
     val = (message.text or "").strip()
     if val == "-":
@@ -4227,7 +4255,8 @@ async def setbiz_do(message: Message, state: FSMContext):
             await _advance(
                 message, state,
                 "❌ این یک آیدی عددی معتبر نیست. باید فقط عدد باشد "
-                "(برای کانال/سوپرگروه با -100 شروع می‌شود، مثلاً -1001234567890).")
+                "(برای کانال/سوپرگروه با -100 شروع می‌شود، مثلاً -1001234567890).",
+                reply_markup=admin_cancel_nav_kb())
             return
         set_biz(key, val)
         log_action(message.from_user.id, "set_biz", f"{key}={val[:40]}")
@@ -4235,19 +4264,27 @@ async def setbiz_do(message: Message, state: FSMContext):
             await message.bot.send_message(
                 channel_id, "✅ این پیام تست است — این کانال/گروه برای دریافت "
                 "فیش‌های پرداخت تنظیم شد.")
-            await _advance(message, state, f"✅ «{LABELS[key]}» ثبت شد و پیام تست با موفقیت به آن ارسال شد.")
+            text, kb = _settings_group_content(
+                _group_of_key(key),
+                f"✅ «{LABELS[key]}» ثبت شد و پیام تست با موفقیت به آن ارسال شد.")
+            await _advance(message, state, text, reply_markup=kb)
         except Exception as e:
-            await _advance(
-                message, state,
-                f"⚠️ «{LABELS[key]}» ذخیره شد، اما پیام تست نرسید:\n<code>{esc(str(e))}</code>\n\n"
+            text, kb = _settings_group_content(
+                _group_of_key(key),
+                f"⚠️ «{LABELS[key]}» ذخیره شد، اما پیام تست نرسید:\n<code>{esc(str(e))}</code>\n"
                 "یعنی فیش‌ها هم به همین دلیل نمی‌رسند. مطمئن شو ربات توی همین "
-                "کانال/گروه عضو و ادمین است.", parse_mode="HTML")
+                "کانال/گروه عضو و ادمین است.")
+            await _advance(message, state, text, reply_markup=kb,
+                           parse_mode="HTML")
         await state.clear()
         return
 
     set_biz(key, val)
     log_action(message.from_user.id, "set_biz", f"{key}={val[:40]}")
-    await _advance(message, state, f"✅ «{LABELS[key]}» به‌روزرسانی شد.")
+    # مستقیم برگرد به صفحه‌ی همان گروه با مقدار جدید — بدون /start.
+    text, kb = _settings_group_content(
+        _group_of_key(key), f"✅ «{LABELS[key]}» به‌روزرسانی شد.")
+    await _advance(message, state, text, reply_markup=kb)
     await state.clear()
 
 
@@ -4263,7 +4300,7 @@ async def adm_restore(call: CallbackQuery, state: FSMContext):
         "• برای MySQL: فایل دامپ `.sql`\n\n"
         "⚠️ توجه: بازیابی، داده‌های فعلی (کیف‌پول، پلن‌ها، پنل‌ها، سرویس‌ها و...) را با "
         "داده‌های داخل بکاپ جایگزین می‌کند. ابتدا یک بکاپ از وضعیت فعلی برای شما ارسال می‌شود.",
-        parse_mode=None)
+        parse_mode=None, reply_markup=admin_cancel_nav_kb())
     await call.answer()
 
 

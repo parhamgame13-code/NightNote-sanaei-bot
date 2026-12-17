@@ -17,7 +17,14 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from app.database.db import get_session
 from app.database.models import Panel, Plan, Service, User
 from app.handlers.states import ServiceStates
-from app.keyboards.menus import config_picker_kb, delivery_kb, service_actions_kb, services_list_kb
+from app.keyboards.menus import (
+    back_to_menu_kb,
+    cancel_home_kb,
+    config_picker_kb,
+    delivery_kb,
+    service_actions_kb,
+    services_list_kb,
+)
 from app.keyboards.styled import DANGER, PRIMARY, SUCCESS, ikb
 from app.services import discount, provisioning, repo, wallet
 from app.utils.helpers import (
@@ -183,6 +190,11 @@ async def _advance(message: Message, state: FSMContext, text: str,
             await message.delete()
         except Exception:
             pass
+    if "reply_markup" not in kwargs and not text.lstrip().startswith("⏳"):
+        # هیچ مرحله‌ای بن‌بست نیست: وسط فلو لغو+منو، پیام پایانی فقط منو.
+        lang = repo.get_lang(message.from_user.id)
+        kwargs["reply_markup"] = cancel_home_kb(lang) \
+            if await state.get_state() else back_to_menu_kb(lang)
     sent = await message.answer(text, **kwargs)
     await state.update_data(ui_msg_id=sent.message_id)
     return sent

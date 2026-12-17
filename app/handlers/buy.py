@@ -19,6 +19,7 @@ from app.database.models import Panel, Plan, PlanPanel
 from app.handlers.states import BuyStates
 from app.keyboards.menus import (
     back_to_menu_kb,
+    cancel_home_kb,
     categories_kb,
     confirm_buy_kb,
     custom_name_kb,
@@ -151,6 +152,11 @@ async def _advance(message: Message, state: FSMContext, text: str,
             await message.delete()
         except Exception:
             pass
+    if "reply_markup" not in kwargs and not text.lstrip().startswith("⏳"):
+        # هیچ مرحله‌ای بن‌بست نیست: وسط فلو لغو+منو، پیام پایانی فقط منو.
+        lang = repo.get_lang(message.from_user.id)
+        kwargs["reply_markup"] = cancel_home_kb(lang) \
+            if await state.get_state() else back_to_menu_kb(lang)
     sent = await message.answer(text, **kwargs)
     await state.update_data(ui_msg_id=sent.message_id)
     return sent

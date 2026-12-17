@@ -22,6 +22,7 @@ from app.database.db import init_db
 from app.handlers import register_all
 from app.middlewares.errors import ErrorReportMiddleware
 from app.middlewares.guard import BanMiddleware, ForceJoinMiddleware, MaintenanceMiddleware, ThrottleMiddleware
+from app.middlewares.navigation import NavigationRequestMiddleware
 from app.middlewares.premium_emoji_request import PremiumEmojiRequestMiddleware
 from app.scheduler import setup_scheduler
 from app.webserver.server import start_webserver
@@ -73,6 +74,9 @@ async def main() -> None:
     # روی هر پیام خروجی (SendMessage/EditMessageText)، ایموجی‌های پریمیومِ ثبت‌شده
     # را خودکار جایگزین می‌کند — چه متن از t() آمده باشد چه هاردکد در کد باشد.
     bot.session.middleware(PremiumEmojiRequestMiddleware())
+    # تور ایمنی ناوبری: پیام خصوصیِ بدون کیبورد خودکار دکمه‌ی منوی اصلی
+    # می‌گیرد تا هیچ صفحه‌ای بن‌بست نباشد و کاربر /start نزند.
+    bot.session.middleware(NavigationRequestMiddleware())
     dp = Dispatcher(storage=MemoryStorage())
 
     # میدلورها

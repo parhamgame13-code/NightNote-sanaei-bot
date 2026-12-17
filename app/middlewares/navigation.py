@@ -1,0 +1,88 @@
+# ══════════════════════════════════════════════════════════════════════
+# 🔷  این ربات توسط کانال تلگرام @NightNote_official ساخته و توسعه یافته است.
+#     هرگونه کپی‌برداری، بازفروش یا بازنشر این کد بدون اجازه‌ی صریح صاحب
+#     کانال، نقض مالکیت این پروژه است و تخلف محسوب می‌شود.
+#     © NightNote — Created by @NightNote_official — Unauthorized copying/
+#     redistribution of this code is strictly prohibited.
+# ══════════════════════════════════════════════════════════════════════
+"""میدلورِ session — تور ایمنی ناوبری.
+
+هر پیام متنی/رسانه‌ای خروجی به چت خصوصی که کیبورد ندارد، خودکار دکمه‌ی
+«منوی اصلی» می‌گیرد (برای ادمین‌ها دکمه‌ی «پنل مدیریت» هم اضافه می‌شود)
+تا هیچ پیام تأیید/خطا/اطلاع‌رسانی بن‌بست نباشد و کاربر مجبور به /start
+زدن نشود. پیام‌هایی که خودشان کیبورد دارند دست‌نخورده می‌مانند؛
+پیام‌های کانال/گروه (chat_id منفی) و پیام‌های «در حال...» موقت هم
+دست‌نخورده‌اند تا وسط عملیات دکمه‌ی فرارِ اشتباه نیاید.
+"""
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from typing import Any
+
+from aiogram.client.session.middlewares.base import BaseRequestMiddleware
+from aiogram.methods import (
+    CopyMessage,
+    EditMessageText,
+    SendDocument,
+    SendMessage,
+    SendPhoto,
+)
+
+log = logging.getLogger("navigation")
+
+_NAV_METHODS = (SendMessage, EditMessageText, SendPhoto, SendDocument,
+                CopyMessage)
+_LOADING_PREFIXES = ("⏳",)
+
+
+def _is_private_chat(chat_id: Any) -> bool:
+    try:
+        return int(chat_id) > 0
+    except (TypeError, ValueError):
+        return False
+
+
+def _nav_kb(chat_id: int):
+    from app.keyboards.menus import admin_nav_kb, back_to_menu_kb
+    from app.services import repo
+
+    lang = "fa"
+    is_admin = False
+    try:
+        lang = repo.get_lang(chat_id) or "fa"
+        is_admin = repo.is_admin(chat_id)
+    except Exception:
+        log.exception("nav kb lookup failed for chat_id=%s", chat_id)
+    if is_admin:
+        return admin_nav_kb()
+    return back_to_menu_kb(lang)
+
+
+class NavigationRequestMiddleware(BaseRequestMiddleware):
+    """به پیام خصوصیِ بدون کیبورد، دکمه‌ی برگشت به منو اضافه می‌کند."""
+
+    async def __call__(
+        self,
+        make_request: Callable[..., Any],
+        bot: Any,
+        method: Any,
+    ) -> Any:
+        if isinstance(method, _NAV_METHODS):
+            chat_id = getattr(method, "chat_id", None)
+            # کپیِ پیش‌نمایش همگانی در چت خود ادمین عین پیام اصلی می‌ماند.
+            is_preview_copy = isinstance(method, CopyMessage) and \
+                str(getattr(method, "from_chat_id", "")) == str(chat_id)
+            if _is_private_chat(chat_id) and not is_preview_copy \
+                    and getattr(method, "reply_markup", None) is None:
+                text = getattr(method, "text", None) \
+                    or getattr(method, "caption", None) or ""
+                if not str(text).lstrip().startswith(_LOADING_PREFIXES):
+                    try:
+                        method.reply_markup = _nav_kb(int(chat_id))
+                    except Exception:
+                        # ناوبری تزئینی است؛ خطایش هرگز نباید ارسال پیام
+                        # اصلی را خراب کند.
+                        log.exception("adding nav keyboard failed; "
+                                      "sending original")
+        return await make_request(bot, method)

@@ -13,7 +13,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from app.handlers.states import ChargeStates
-from app.keyboards.menus import cancel_only_kb, wallet_page_kb
+from app.keyboards.menus import back_to_menu_kb, cancel_home_kb, cancel_only_kb, wallet_page_kb
 from app.keyboards.styled import DANGER, PRIMARY, SUCCESS, ikb
 from app.services import pricing, repo, wallet
 from app.utils.helpers import format_toman
@@ -43,6 +43,11 @@ async def _advance(message: Message, state: FSMContext, text: str,
             await message.delete()
         except Exception:
             pass
+    if "reply_markup" not in kwargs and not text.lstrip().startswith("⏳"):
+        # هیچ مرحله‌ای بن‌بست نیست: وسط فلو لغو+منو، پیام پایانی فقط منو.
+        lang = repo.get_lang(message.from_user.id)
+        kwargs["reply_markup"] = cancel_home_kb(lang) \
+            if await state.get_state() else back_to_menu_kb(lang)
     sent = await message.answer(text, **kwargs)
     await state.update_data(ui_msg_id=sent.message_id)
     return sent

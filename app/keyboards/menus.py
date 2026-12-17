@@ -72,6 +72,36 @@ def back_to_menu_kb(lang: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[_home_btn(lang)]])
 
 
+def admin_nav_kb(back_callback: str = "adm:back",
+                 back_label: str = "🔙 پنل مدیریت") -> InlineKeyboardMarkup:
+    """ناوبری پایانی پیام‌های ادمین: برگشت به بخش + منوی اصلی.
+
+    هیچ پیام تأیید/خطای ادمین نباید بن‌بست باشد و ادمین را مجبور به
+    /start زدن کند."""
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        ikb(back_label, style=PRIMARY, callback_data=back_callback),
+        _home_btn("fa"),
+    ]])
+
+
+def admin_cancel_nav_kb() -> InlineKeyboardMarkup:
+    """لغو + پنل مدیریت + منوی اصلی، برای مراحل منتظر ورودی ادمین."""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [ikb("❌ انصراف", style=DANGER, callback_data="state:cancel")],
+        [ikb("🔙 پنل مدیریت", style=PRIMARY, callback_data="adm:back"),
+         _home_btn("fa")],
+    ])
+
+
+def cancel_home_kb(lang: str) -> InlineKeyboardMarkup:
+    """لغو + منوی اصلی، برای پیام‌هایی که منتظر ورودی کاربرند."""
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        ikb("❌ لغو" if lang == "fa" else "❌ Cancel",
+            style=DANGER, callback_data="state:cancel"),
+        _home_btn(lang),
+    ]])
+
+
 def wallet_page_kb(lang: str) -> InlineKeyboardMarkup:
     purchase_label = "🛒 تاریخچه خرید" if lang == "fa" else "🛒 Purchase History"
     gift_label = "🎁 هدیه به دوست" if lang == "fa" else "🎁 Gift to Friend"
@@ -237,6 +267,11 @@ def config_picker_kb(service_id: int, lang: str, items: list) -> InlineKeyboardM
             row = []
     if row:
         rows.append(row)
+    rows.append([
+        ikb("🔙 سرویس" if lang == "fa" else "🔙 Service",
+            style=PRIMARY, callback_data=f"svc_detail:{service_id}"),
+        _home_btn(lang),
+    ])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -264,6 +299,7 @@ def charge_methods_kb(lang: str) -> InlineKeyboardMarkup:
         [ikb(t("pay_card", lang), style=SUCCESS, callback_data="pay:card")],
         [ikb("🪙 Gram (تأیید خودکار)", style=PRIMARY, callback_data="pay:ton")],
         [ikb("💎 Telegram Stars", style=PRIMARY, callback_data="pay:stars")],
+        [_home_btn(lang)],
     ])
 
 
@@ -271,6 +307,7 @@ def lang_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [ikb("🇮🇷 فارسی", style=PRIMARY, callback_data="setlang:fa")],
         [ikb("🇬🇧 English", style=PRIMARY, callback_data="setlang:en")],
+        [_home_btn("fa")],
     ])
 
 
@@ -297,6 +334,7 @@ def referral_menu_kb(lang: str) -> InlineKeyboardMarkup:
 def referral_back_kb(lang: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [ikb(t("ref_back", lang), style=PRIMARY, callback_data="ref:menu")],
+        [_home_btn(lang)],
     ])
 
 
