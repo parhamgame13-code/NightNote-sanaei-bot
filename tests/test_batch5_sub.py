@@ -343,8 +343,10 @@ def _run_sub_requests(monkeypatch, traffic, requests):
         try:
             out = []
             for token, ua in requests:
-                resp = await client.get(f"/sub/{token}",
-                                        headers={"User-Agent": ua})
+                headers = {"User-Agent": ua}
+                if "Mozilla" in ua:  # مرورگر واقعی Accept متنی می‌فرستد
+                    headers["Accept"] = "text/html,application/xhtml+xml"
+                resp = await client.get(f"/sub/{token}", headers=headers)
                 out.append((resp.status, dict(resp.headers), await resp.text()))
             return out
         finally:
@@ -530,3 +532,13 @@ def test_info_config_first_in_raw_not_in_clash(monkeypatch):
     assert second == VLESS
     clash = build_clash_yaml([VLESS], remark_prefix="Ali")
     assert "❪" not in clash and "127.0.0.1" not in clash
+
+
+def test_npv_tunnel_chrome_ua_without_html_accept_is_raw():
+    """NPV Tunnel UA کروم می‌فرستد؛ با Accept غیر HTML باید raw بگیرد."""
+    ua = ("Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 "
+          "(KHTML, like Gecko) Chrome/127.0.0.0 Mobile Safari/537.36")
+    assert detect_client_format(ua, "*/*") == "raw"
+    assert detect_client_format(
+        ua, "text/html,application/xhtml+xml,*/*;q=0.8") == "browser"
+    assert detect_client_format(ua) == "browser"

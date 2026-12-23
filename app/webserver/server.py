@@ -378,7 +378,7 @@ async def handle_sub(request: web.Request) -> web.Response:
         client_uuid, client_email, backup_ids_csv) if is_active else []
 
     ua = request.headers.get("User-Agent", "")
-    fmt = detect_client_format(ua)
+    fmt = detect_client_format(ua, request.headers.get("Accept", ""))
 
     if fmt != "browser":
         if fmt == "clash":

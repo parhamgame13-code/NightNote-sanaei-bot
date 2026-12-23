@@ -72,3 +72,14 @@ def test_config_names_note_style():
     assert [unquote(c.split("#", 1)[1]) for c in named] == ["Note01-parham", "Note02-CDN-parham"]
     unnamed = apply_display_name([reality, cdn1], "")
     assert [unquote(c.split("#", 1)[1]) for c in unnamed] == ["Note01", "Note02-CDN"]
+
+
+def test_tariffs_button_and_text():
+    from app.handlers.misc import tariffs_text
+    from app.keyboards.menus import main_menu_kb
+    cbs = [b.callback_data for row in main_menu_kb("fa").inline_keyboard
+           for b in row]
+    assert "menu:tariffs" in cbs
+    text = tariffs_text("fa")
+    assert "تعرفه‌های NightNote" in text
+    assert "۲ دستگاه" in text

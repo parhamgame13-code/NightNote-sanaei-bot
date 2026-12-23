@@ -14,7 +14,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from app.config import settings
 from app.database.db import get_session
-from app.database.models import Ticket, TicketMessage, User
+from app.database.models import Plan, Ticket, TicketMessage, User
 from app.handlers.states import SupportStates
 from app.keyboards.menus import back_to_menu_kb
 from app.keyboards.styled import DANGER, PRIMARY, SUCCESS, ikb
@@ -64,6 +64,60 @@ async def why_nightnote(call: CallbackQuery, state: FSMContext):
                                   parse_mode="HTML", reply_markup=kb)
     await call.answer()
 
+
+
+def tariffs_text(lang: str = "fa") -> str:
+    """متن تعرفه‌ها از پلن‌های فعال دیتابیس — قیمت همیشه با خرید یکی است."""
+    fa = lang == "fa"
+    with get_session() as s:
+        plans = (s.query(Plan).filter_by(is_active=True)
+                 .order_by(Plan.price).all())
+        rows = [(pl.title, pl.gb, pl.days, pl.price) for pl in plans]
+    # فقط ایموجی‌هایی که نگاشت پریمیوم دارند تا همه‌اش پریمیوم رندر شود
+    lines = ["🌙✨ <b>تعرفه‌های NightNote VPN</b> ✨🌙" if fa
+             else "🌙✨ <b>NightNote VPN Pricing</b> ✨🌙", ""]
+    if fa:
+        lines += ["⚡️ اینترنت پرسرعت و پایدار، بدون قطعی 🔥",
+                  "💎 تحویل آنی بعد از پرداخت",
+                  "⭐️ قابل استفاده روی ۲ دستگاه همزمان", ""]
+    else:
+        lines += ["⚡️ Fast, stable connection 🔥",
+                  "💎 Instant delivery after payment",
+                  "⭐️ Use on 2 devices at the same time", ""]
+    medals = ["🥉", "🥈", "👑", "💎"]
+    for i, (title, gb, days, price) in enumerate(rows):
+        icon = medals[i] if i < len(medals) else "💎"
+        vol = ("نامحدود ♾️" if fa else "Unlimited ♾️") if not gb else \
+            (f"{gb} گیگابایت" if fa else f"{gb} GB")
+        per = "روزه" if fa else "days"
+        lines.append(f"{icon} <b>{esc(title)}</b> | {vol} | {days} {per}")
+        lines.append(f"💰 {int(price):,} تومان" if fa
+                     else f"💰 {int(price):,} Toman")
+        lines.append("")
+    lines.append("🆓 تست رایگان هم داریم، اول تست کن بعد بخر! 🎉" if fa
+                 else "🆓 Free trial available — try before you buy! 🎉")
+    return "\n".join(lines).strip()
+
+
+@router.callback_query(F.data == "menu:tariffs")
+async def tariffs(call: CallbackQuery, state: FSMContext):
+    await state.clear()
+    lang = repo.get_lang(call.from_user.id)
+    fa = lang == "fa"
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [ikb("🛒 خرید اشتراک" if fa else "🛒 Buy Subscription",
+             style=SUCCESS, callback_data="menu:buy")],
+        [ikb("🎁 تست رایگان" if fa else "🎁 Free Trial",
+             style=PRIMARY, callback_data="menu:trial"),
+         ikb("🏠 منوی اصلی" if fa else "🏠 Main Menu",
+             style=PRIMARY, callback_data="menu:home")],
+    ])
+    text = tariffs_text(lang)
+    try:
+        await call.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
+    except Exception:
+        await call.message.answer(text, parse_mode="HTML", reply_markup=kb)
+    await call.answer()
 
 @router.callback_query(F.data == "menu:tutorial")
 async def tutorial(update, state: FSMContext):

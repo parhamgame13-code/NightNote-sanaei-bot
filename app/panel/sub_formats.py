@@ -50,6 +50,7 @@ _RAW_APP_MARKERS = (
     "surge", "furious", "matsuri", "happ", "exclave", "anxray", "sagernet",
     "foxray", "oneclick", "prizrak", "amnezia", "wireguard", "openvpn",
     "daed", "v2free", "fairvpn", "wingsx", "kitsunebi", "potatso", "sager",
+    "napsternet", "npv tunnel", "npvtunnel",
 )
 # نشانه‌های مرورگر واقعی — فقط بعد از رد شدن همه‌ی اپ‌های شناخته‌شده چک
 # می‌شوند، چون بعضی اپ‌ها هم UA شبیه مرورگر می‌فرستند.
@@ -60,7 +61,7 @@ _BROWSER_MARKERS = (
 )
 
 
-def detect_client_format(user_agent: str) -> str:
+def detect_client_format(user_agent: str, accept: str = "") -> str:
     """یکی از چهار مقدار: 'clash' / 'singbox' / 'raw' / 'browser'.
 
     'raw' = متن base64 لینک‌ها (v2rayNG، Shadowrocket، Streisand،
@@ -79,6 +80,11 @@ def detect_client_format(user_agent: str) -> str:
     if any(m in ua for m in _RAW_APP_MARKERS):
         return "raw"
     if any(m in ua for m in _BROWSER_MARKERS):
+        # بعضی اپ‌ها (مثل NPV Tunnel/NapsternetV) UA مرورگر کروم
+        # می‌فرستند ولی Accept آن‌ها text/html ندارد؛ مرورگر واقعی
+        # همیشه text/html می‌خواهد. بدون آن، درخواست از اپ است.
+        if accept and "text/html" not in accept.lower():
+            return "raw"
         return "browser"
     return "raw"
 

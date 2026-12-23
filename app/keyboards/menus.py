@@ -58,8 +58,12 @@ def main_menu_kb(lang: str, is_admin: bool = False,
             ikb("🌙 چرا NightNote؟" if fa else "🌙 Why NightNote?",
                 style=PRIMARY, callback_data="menu:why"),
         ],
-        [ikb("🌐 زبان" if fa else "🌐 Language",
-             style=PRIMARY, callback_data="menu:lang")],
+        [
+            ikb("💎 تعرفه‌ها" if fa else "💎 Pricing",
+                style=PRIMARY, callback_data="menu:tariffs"),
+            ikb("🌐 زبان" if fa else "🌐 Language",
+                style=PRIMARY, callback_data="menu:lang"),
+        ],
     ]
     if is_admin:
         rows.append([ikb("⚙️ پنل مدیریت" if fa else "⚙️ Admin Panel",

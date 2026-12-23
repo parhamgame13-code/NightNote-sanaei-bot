@@ -16,13 +16,16 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from typing import Any
 
 from aiogram.client.session.middlewares.base import BaseRequestMiddleware
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.methods import (
     CopyMessage,
+    EditMessageCaption,
     EditMessageText,
     SendDocument,
     SendMessage,
@@ -117,4 +120,47 @@ class NavigationRequestMiddleware(BaseRequestMiddleware):
                         # اصلی را خراب کند.
                         log.exception("adding nav keyboard failed; "
                                       "sending original")
-        return await make_request(bot, method)
+        try:
+            try:
+                return await make_request(bot, method)
+            except TelegramNetworkError:
+                # قطع لحظه‌ای اتصال به تلگرام (Connection reset) نباید
+                # صفحه را خراب کند؛ ویرایش پیام بی‌خطر است و دوباره
+                # تلاش می‌شود. ارسال پیام جدید تکرار نمی‌شود تا پیام
+                # تکراری نرود.
+                if not isinstance(method, (EditMessageText,
+                                           EditMessageCaption)):
+                    raise
+                for delay in (0.5, 1.5):
+                    await asyncio.sleep(delay)
+                    try:
+                        return await make_request(bot, method)
+                    except TelegramNetworkError:
+                        continue
+                raise
+        except TelegramBadRequest as exc:
+            # پیام عکس/فایل متن ندارد و edit_text روی آن خطا می‌دهد؛
+            # به‌جای کرش، همان متن با کیبوردش به‌صورت پیام جدید می‌رود.
+            msg = str(exc).lower()
+            if "message is not modified" in msg:
+                return True
+            uneditable = (
+                "there is no text in the message to edit" in msg
+                or "message can't be edited" in msg
+                or "message to edit not found" in msg
+                or "there is no caption in the message to edit" in msg
+            )
+            if uneditable and isinstance(method, (EditMessageText,
+                                                   EditMessageCaption)):
+                text = getattr(method, "text", None) or \
+                    getattr(method, "caption", None)
+                if text and getattr(method, "chat_id", None) is not None:
+                    log.warning("edit failed (%s); sending new message", exc)
+                    return await make_request(bot, SendMessage(
+                        chat_id=method.chat_id, text=text,
+                        parse_mode=getattr(method, "parse_mode", None),
+                        entities=getattr(method, "entities", None) or
+                        getattr(method, "caption_entities", None),
+                        reply_markup=getattr(method, "reply_markup", None),
+                    ))
+            raise

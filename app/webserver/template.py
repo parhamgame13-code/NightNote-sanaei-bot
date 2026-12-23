@@ -61,9 +61,9 @@ _UI_TEXT = {
         "copy_link": "کپی لینک اشتراک", "download_direct": "دانلود مستقیم", "copy_config": "کپی کانفیگ", "configs_list": "کانفیگ‌های شما", "remain_big": "حجم باقی‌مانده", "tagline": "اینترنت پرسرعت و پایدار، بدون قطعی ⚡️",
         "chart_title": "روند مصرف روزانه", "chart_empty": "هنوز داده‌ی کافی برای نمودار نیست",
         "import_title": "باز کردن مستقیم در اپ", "guide_title": "راهنمای اتصال",
-        "guide_p1": "۱. یکی از اپ‌های زیر را نصب کنید.",
-        "guide_p2": "۲. از تب «کانفیگ‌ها»، روی دکمه‌ی اپ نصب‌شده بزنید تا اشتراک مستقیم داخل اپ باز شود.",
-        "guide_p3": "۳. یا لینک اشتراک را کپی کرده و به‌صورت دستی داخل اپ Import کنید.",
+        "guide_p1": "۱. یکی از اپ‌های زیر را نصب کنید. اگر این صفحه داخل تلگرام باز شده، اول از منوی ⋮ گزینه‌ی «باز کردن در مرورگر» را بزنید تا دکمه‌ها درست کار کنند.",
+        "guide_p2": "۲. روی دکمه‌ی اپ نصب‌شده در پایین همین صفحه بزنید تا اشتراک مستقیم داخل اپ باز شود.",
+        "guide_p3": "۳. اگر دکمه‌ای باز نشد، لینک اشتراک با زدن روی آن خودکار کپی می‌شود؛ داخل اپ از گزینه‌ی Import from Clipboard اضافه‌اش کنید.",
         "copied": "کپی شد", "copy_failed": "کپی نشد، دستی کپی کن",
         "status_active": "فعال", "status_expired": "منقضی‌شده",
         "status_deleted": "حذف‌شده", "status_disabled": "غیرفعال",
@@ -83,8 +83,8 @@ _UI_TEXT = {
         "chart_title": "Daily usage trend", "chart_empty": "Not enough data yet for a chart",
         "import_title": "Open directly in app", "guide_title": "Connection guide",
         "guide_p1": "1. Install one of the apps below.",
-        "guide_p2": "2. From the \"Configs\" tab, tap the button for your installed app to import instantly.",
-        "guide_p3": "3. Or copy the subscription link and import it manually inside the app.",
+        "guide_p2": "2. Tap the button for your installed app below to import instantly.",
+        "guide_p3": "3. If a button does not open the app, the subscription link is copied automatically; add it inside the app via Import from Clipboard.",
         "copied": "Copied", "copy_failed": "Copy failed, copy manually",
         "status_active": "Active", "status_expired": "Expired",
         "status_deleted": "Deleted", "status_disabled": "Disabled",
@@ -168,7 +168,7 @@ def _build_import_buttons_html(sub_url: str, brand: str, ui: dict) -> str:
         safe_url = escape(url)
         safe_label = escape(meta["label"])
         btns.append(
-            f'<a class="import-btn" data-platform="{meta["platform"]}" href="{safe_url}">'
+            f'<a class="import-btn" data-platform="{meta["platform"]}" href="{safe_url}" onclick="copyLink()">'
             f'{_ICON_DOWNLOAD_APP}<span>{safe_label}</span></a>'
         )
     return (
@@ -964,7 +964,15 @@ def render_sub_page(*, brand: str, sub_url: str, status: str, total_gb: int,
       var isAndroid = /android/.test(ua);
       var preferKey = isIOS ? 'ios' : (isAndroid ? 'android' : null);
       if (!preferKey) return;
+      var pkgs = {{'v2rayng':'com.v2ray.ang','hiddify':'app.hiddify.com','clash':'com.github.metacubex.clash.meta','sing-box':'io.nekohasekai.sfa'}};
       document.querySelectorAll('.import-btn').forEach(function(btn) {{
+        if (isAndroid) {{
+          var href = btn.getAttribute('href') || '';
+          var scheme = href.split('://')[0];
+          if (pkgs[scheme]) {{
+            btn.setAttribute('href', 'intent://' + href.slice(scheme.length + 3) + '#Intent;scheme=' + scheme + ';package=' + pkgs[scheme] + ';end');
+          }}
+        }}
         var platform = btn.getAttribute('data-platform');
         if (platform === preferKey || platform === 'both') {{
           if (platform === preferKey) btn.classList.add('preferred');

@@ -134,3 +134,62 @@ def test_cap_long_text():
     capped = cap_long_text(html)
     assert len(capped) <= 4000
     assert cap_long_text("z" * 2000, 1000).__len__() <= 1000
+
+
+def test_middleware_edit_on_photo_message_falls_back_to_send():
+    """edit_text روی پیام عکس (بدون متن) نباید کرش کند؛ پیام جدید می‌رود."""
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import EditMessageText, SendMessage
+
+    from app.middlewares.navigation import NavigationRequestMiddleware
+
+    sent = []
+
+    async def make_request(bot, m):
+        if isinstance(m, EditMessageText):
+            raise TelegramBadRequest(
+                method=m,
+                message="Bad Request: there is no text in the message to edit")
+        sent.append(m)
+        return m
+
+    method = EditMessageText(chat_id=555, message_id=9, text="پنل مدیریت")
+    out = asyncio.run(NavigationRequestMiddleware()(make_request, None, method))
+    assert isinstance(out, SendMessage)
+    assert out.chat_id == 555 and out.text == "پنل مدیریت"
+    assert sent and sent[0] is out
+
+
+def test_middleware_not_modified_is_ignored():
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import EditMessageText
+
+    from app.middlewares.navigation import NavigationRequestMiddleware
+
+    async def make_request(bot, m):
+        raise TelegramBadRequest(
+            method=m, message="Bad Request: message is not modified")
+
+    method = EditMessageText(chat_id=555, message_id=9, text="همان متن")
+    out = asyncio.run(NavigationRequestMiddleware()(make_request, None, method))
+    assert out is True
+
+
+def test_middleware_retries_edit_on_network_reset():
+    from aiogram.exceptions import TelegramNetworkError
+    from aiogram.methods import EditMessageText
+
+    from app.middlewares.navigation import NavigationRequestMiddleware
+
+    calls = {"n": 0}
+
+    async def make_request(bot, m):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise TelegramNetworkError(
+                method=m, message="Connection reset by peer")
+        return m
+
+    method = EditMessageText(chat_id=555, message_id=9, text="سلام")
+    out = asyncio.run(NavigationRequestMiddleware()(make_request, None, method))
+    assert out is method and calls["n"] == 2

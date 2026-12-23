@@ -24,13 +24,13 @@ def build_import_links(sub_url: str, name: str) -> dict[str, str]:
     enc_url = quote(sub_url, safe="")
     enc_name = quote(name or "NightNote", safe="")
     links: dict[str, str] = {
-        "v2rayng": f"v2rayng://install-sub?url={enc_url}",
-        "hiddify": f"hiddify://import/{enc_url}",
+        "v2rayng": f"v2rayng://install-sub?url={enc_url}&name={enc_name}",
+        "hiddify": f"hiddify://import/{sub_url}#{enc_name}",
         "clash": f"clash://install-config?url={enc_url}&name={enc_name}",
-        "singbox": f"sing-box://import-remote-profile?url={enc_url}&name={enc_name}",
+        "singbox": f"sing-box://import-remote-profile?url={enc_url}#{enc_name}",
     }
     try:
-        b64_sub = base64.urlsafe_b64encode(sub_url.encode()).decode().rstrip("=")
+        b64_sub = base64.b64encode(sub_url.encode()).decode()
         links["shadowrocket"] = f"shadowrocket://add/sub://{b64_sub}?remark={enc_name}"
     except Exception:
         pass
