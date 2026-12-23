@@ -7,5 +7,5 @@ SQLAlchemy==2.1.10
 APScheduler==3.11.3
 python-dotenv==1.2.4
 PyMySQL==1.2.4
-qrcode[pil]==8.3
+qrcode==8.3
 jdatetime==6.1.1

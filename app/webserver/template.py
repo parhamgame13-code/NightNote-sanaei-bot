@@ -29,6 +29,7 @@ import re
 from html import escape
 
 import qrcode
+from qrcode.image.svg import SvgPathImage
 
 from app.webserver.deeplinks import APP_META, build_import_links
 
@@ -97,11 +98,13 @@ _UI_TEXT = {
 
 
 def _qr_data_uri(data: str) -> str:
-    img = qrcode.make(data, border=2)
+    # SVG به‌جای PNG: وابستگی Pillow حذف می‌شود (آسیب‌پذیری CVE-2026-137940
+    # در Pillow<=13.0.0 و نبود نسخه‌ی اصلاح‌شده روی PyPI، CI را قرمز کرده بود).
+    img = qrcode.make(data, border=2, image_factory=SvgPathImage)
     buf = io.BytesIO()
-    img.save(buf, format="PNG")
+    img.save(buf)
     b64 = base64.b64encode(buf.getvalue()).decode()
-    return f"data:image/png;base64,{b64}"
+    return f"data:image/svg+xml;base64,{b64}"
 
 
 def _fmt_gb(value_bytes: int) -> str:

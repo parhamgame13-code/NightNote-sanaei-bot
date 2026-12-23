@@ -37,7 +37,7 @@ def test_modern_dark_page_has_progress_qr_and_copy():
     html = _page()
     assert "--bg1: #05060f" in html  # تیره شبانه
     assert "progress-fill" in html and "width:20%" in html
-    assert "data:image/png;base64," in html  # QR با qrcode موجود پروژه
+    assert "data:image/svg+xml;base64," in html  # QR با qrcode موجود پروژه
     assert "copyLink()" in html and "copyConfig(0)" in html and "copyConfig(1)" in html
     assert "Note02-CDN" in html and "Note01" in html
     assert "روزهای باقی‌مانده" in html and "تاریخ انقضا" in html
@@ -47,7 +47,7 @@ def test_modern_dark_page_has_progress_qr_and_copy():
 def test_inactive_page_has_no_configs_or_qr():
     html = _page(status="expired")
     assert 'class="config-row"' not in html
-    assert "data:image/png" not in html
+    assert "data:image/svg+xml" not in html
     assert "فعال نیست" in html
 
 
